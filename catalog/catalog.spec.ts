@@ -4,8 +4,8 @@ import { call, expectError, expectStatus, get, log, newKey, pollUntil, sleep, st
 import { activityOf, envOf, RUN } from './fixtures'
 import { cleanUp } from './clean-up'
 
-// Cases CAT-01..08, CAT-10, CAT-12, CAT-13, CAT-15 and CAT-17 of plan.md (CAT-09 and CAT-16 read the Incus host: Phase 4 of
-// release:regression-prd; CAT-11 and CAT-14 are not covered).
+// Cases CAT-01..08, CAT-10, CAT-12, CAT-13, CAT-15 and CAT-17..20 of plan.md (CAT-09 and CAT-16 read the Incus host: Phase 4
+// of release:regression-prd; CAT-11, CAT-14, CAT-21 and CAT-22 are not covered).
 
 // The row of one template in one cluster, from GET /v1/admin/templates.
 function clusterRowOf(template: any, clusterId: string): any {
@@ -370,5 +370,94 @@ test.describe.serial('catalog', () => {
       }
     }
     log(`CAT-08 ${rows.map((r) => `${r.name}→${r.vmOfferingId}`).join(' ')}`)
+  })
+
+  // titan-ops features/ovc-function/design.md#runtimes · OpenViCloud/titan-control-plane:Titan.Infrastructure/Persistence/FunctionRuntimeConfiguration.cs
+  // (SeedRuntimes: three rows, each image pinned by digest, amd64, listed) ·
+  // OpenViCloud/titan-control-plane:Titan.Application/Queries/Catalog/FunctionRuntime/Contracts/AdminFunctionRuntimeQueryResult.cs (AdminFunctionRuntimeQueryResult) ·
+  // OpenViCloud/titan-control-plane:Titan.Application/Queries/Catalog/FunctionRuntime/Contracts/AdminFunctionRuntimeClusterQueryResult.cs (AdminFunctionRuntimeClusterQueryResult)
+  test('CAT-18 the admin function runtime list: go, nodejs26 and python3.15, each pinned by digest, amd64, listed, with its end of support', async () => {
+    const reply = await call('admin', 'GET', '/v1/admin/function-runtimes')
+    expectStatus(reply, 200)
+    const runtimes = JSON.parse(reply.text) as any[]
+    log(`CAT-18 ${runtimes.map((r) => `${r.name}:${r.architecture}:${r.listed}:${r.supportEndsOn}:${r.image}:${JSON.stringify(r.clusters)}`).join(' ')}`)
+    expect(runtimes.map((r) => r.name).sort()).toEqual(['go', 'nodejs26', 'python3.15'])
+    const endOfSupport: Record<string, string | null> = { 'python3.15': '2031-10-31', 'nodejs26': '2029-04-30', 'go': null }
+    for (const runtime of runtimes) {
+      expect(Object.keys(runtime).sort(), runtime.name).toEqual(
+        ['architecture', 'clusters', 'id', 'image', 'listed', 'name', 'supportEndsOn'])
+      expect(runtime.image, runtime.name).toMatch(
+        new RegExp(`^ghcr\\.io/openvicloud/titan-function-runtimes/${runtime.name.replace('.', '\\.')}@sha256:[0-9a-f]{64}$`))
+      expect(runtime.architecture, runtime.name).toBe('amd64')
+      expect(runtime.listed, runtime.name).toBe(true)
+      expect(runtime.supportEndsOn, runtime.name).toBe(endOfSupport[runtime.name])
+      for (const cluster of runtime.clusters) {
+        expect(Object.keys(cluster).sort(), `${runtime.name}@${cluster.clusterId}`).toEqual(
+          ['clusterId', 'requestFailedAt', 'requestFailureDetail', 'requestFailureReason', 'status'])
+        expect(['Syncing', 'Available', 'NotFound', 'Failed'], `${runtime.name}@${cluster.clusterId}`).toContain(cluster.status)
+      }
+    }
+  })
+
+  // The dev cluster on macOS (an arm64 node) declares the function cluster local-function but has none: the function cluster of
+  // dev lives only on the Ubuntu host (titan-ops features/ovc-function/design.md#function-cluster-dev), so no worker would
+  // lease the sync and the rows would stay Syncing. There the spec sends no sync at all, so it leaves no command Pending.
+  const noFunctionCluster = process.arch === 'arm64'
+  let availableAfterSync = 0
+
+  // titan-ops features/ovc-function/design.md#runtimes · titan-ops features/ovc-function/design.md#function-lifecycle ·
+  // titan-ops features/ovc-function/design.md#function-cluster-dev · OpenViCloud/titan-control-plane:Titan.Infrastructure/Endpoints/Catalog/SyncFunctionRuntimesEndpoint.cs
+  // (202, the function worker pulls later) · OpenViCloud/titan-local-cluster:gitops/control-plane/kustomization.yaml (FunctionClusters__0__Id)
+  test('CAT-19 a function runtime sync is 202 and every runtime comes to rest Available in each function cluster; none configured leaves clusters empty', async () => {
+    test.setTimeout(25 * 60_000)
+    test.skip(noFunctionCluster, 'arm64 node: the macOS dev cluster has no function cluster (function/ is Ubuntu only), so no sync is sent')
+    const reply = await call('admin', 'POST', '/v1/admin/function-runtimes/sync')
+    log(`CAT-19 reply ${reply.status} "${reply.text.slice(0, 200)}"`)
+    expectStatus(reply, 202)
+    expect(reply.text).toBe('')
+    const shape = (rows: any[]) => rows.map((r) => `${r.name}=[${r.clusters.map((z: any) => `${z.clusterId}:${z.status}`).join(',')}]`).join(' ')
+    const first = await get('admin', '/v1/admin/function-runtimes') as any[]
+    log(`CAT-19 right after the sync: ${shape(first)}`)
+    if (first.every((r) => r.clusters.length === 0)) {
+      // No function cluster in config (prd): the sync asks nowhere, and a read a little later is still empty.
+      await sleep(30_000)
+      const later = await get('admin', '/v1/admin/function-runtimes') as any[]
+      log(`CAT-19 30 s later: ${shape(later)}`)
+      for (const runtime of later) {
+        expect(runtime.clusters, runtime.name).toEqual([])
+      }
+      return
+    }
+    const rested = await pollUntil('CAT-19 no runtime Syncing', () => get('admin', '/v1/admin/function-runtimes') as Promise<any[]>,
+      (rows) => rows.every((r) => r.clusters.every((z: any) => z.status !== 'Syncing')), shape, 20 * 60_000, 10_000)
+    for (const runtime of rested) {
+      expect(runtime.clusters.length, `${runtime.name} has a row in the function cluster`).toBeGreaterThan(0)
+      for (const cluster of runtime.clusters) {
+        expect(cluster.status, `${runtime.name}@${cluster.clusterId} reason=${cluster.requestFailureReason} detail=${cluster.requestFailureDetail}`)
+          .toBe('Available')
+        availableAfterSync += 1
+      }
+    }
+  })
+
+  // titan-ops features/ovc-function/design.md#runtimes · OpenViCloud/titan-control-plane:Titan.Domain/Aggregates/FunctionRuntime/FunctionRuntime.cs
+  // (NeedsSyncIn: only a cluster with no row, Failed or NotFound is asked again)
+  test('CAT-20 a second sync leaves an Available runtime Available: it is not asked again', async () => {
+    test.skip(noFunctionCluster, 'arm64 node: the macOS dev cluster has no function cluster (function/ is Ubuntu only), so no sync is sent')
+    test.skip(availableAfterSync === 0, 'no runtime came to rest Available at CAT-19')
+    const before = await get('admin', '/v1/admin/function-runtimes') as any[]
+    const available = before.flatMap((r) => r.clusters.filter((z: any) => z.status === 'Available').map((z: any) => `${r.name}@${z.clusterId}`))
+    const reply = await call('admin', 'POST', '/v1/admin/function-runtimes/sync')
+    log(`CAT-20 reply ${reply.status} "${reply.text.slice(0, 200)}" Available before: ${available.join(' ')}`)
+    expectStatus(reply, 202)
+    // Reads for 30 s: a runtime asked again would show Syncing in this window, as at CAT-19.
+    const started = Date.now()
+    while (Date.now() - started < 30_000) {
+      const rows = await get('admin', '/v1/admin/function-runtimes') as any[]
+      const syncing = rows.flatMap((r) => r.clusters.filter((z: any) => z.status === 'Syncing' && available.includes(`${r.name}@${z.clusterId}`))
+        .map((z: any) => `${r.name}@${z.clusterId}`))
+      expect(syncing, 'an Available runtime back to Syncing').toEqual([])
+      await sleep(3_000)
+    }
   })
 })
