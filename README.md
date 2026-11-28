@@ -264,11 +264,11 @@ then deletes every `rg-rs-*` VM and volume of beta-user, the restores included. 
 environment enables it, and a drill leased holds the restores back
 (`OpenViCloud/titan-control-plane:Titan.Tests/Infrastructure/ProviderCommandRepositoryStateTests.cs`).
 
-Not run by the runner (Phase 4 of `release:regression-prd`): `observation` — state changed on the Incus host outside
+Not run by the runner (the first four run in Phase 4 of `release:regression-prd`; `function` in no release step yet): `observation` — state changed on the Incus host outside
 OpenViCloud, needs an approved `L-x` command (OBS-13 only reads the host's trust list), run by the agent with the
 spec of `phase4/`; `site` — the public site through a browser on the agent's machine (Playwright MCP, or `playwright-core` with the Chromium already there when MCP is not connected);
 `worker`, `control-plane-image` — read-only `gh`/`curl`/`kubectl` and `go test` of a worker clone on the agent's machine;
-`function` — the API with two tenants' API tokens and `kubectl` on the function cluster, on the Ubuntu dev machine; no release step runs it yet.
+`function` — the API with two tenants' API tokens and `kubectl` on the function cluster, on the Ubuntu dev machine.
 
 Six things change state every tenant of the environment shares: ADM-06 (a global price), FUNC-09 (the environment's control plane scaled to 0), ADM-15 (the cluster's
 `incus-worker` stopped, and `incus-worker-inventory` where it runs), `billing/seed-invoices.sql` (written straight into the database), the `L-x` writes on the
