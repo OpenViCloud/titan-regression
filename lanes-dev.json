@@ -3,9 +3,7 @@
   "abort_on": [
     "smoke"
   ],
-  "agent_side": [
-    "function"
-  ],
+  "agent_side": [],
   "per_lane": [
     "smoke",
     "cleanup"
