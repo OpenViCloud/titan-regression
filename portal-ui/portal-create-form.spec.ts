@@ -7,7 +7,9 @@ import { VM_FORM_EN, VM_FORM_VI, chooseLocation, chooseTemplate } from './vm-for
 
 // Cases UI-46..UI-49 of plan.md: the Create VM form's location line, template picker, size picker and SSH key list
 // (titan-ops features/vm/design.md#vm-create-form). Nothing is created: every case closes the form, and UI-49 holds its
-// create request in the browser. A part of a row the environment has no scene for is logged NOT COVERED.
+// create request in the browser. A part of a row the environment has no scene for is logged NOT COVERED. UI-46 and UI-49
+// may create the run network (runNetwork) for the two-network scene; UI-49 measures "a tenant with no key" on beta-user
+// once the two keys it made are deleted, and logs NOT COVERED when beta-user still holds keys of its own.
 
 type Cluster = { id: string, name: string }
 type Network = { id: string, name: string, clusterId: string, status: string }
@@ -90,6 +92,9 @@ test.describe.serial('portal-ui: the Create VM form', () => {
       if (req.method() === 'POST' && req.url().includes('/v1/tenant/vms')) posted += 1
     })
     if (clusters.length !== 1) {
+      await openForm(page, 'en')
+      await page.screenshot({ path: `${RESULTS}/UI-46-not-one-cluster.png` })
+      await closeForm(page)
       log(`UI-46 NOT COVERED (both parts): the tenant sees ${clusters.length} clusters, not one`)
       return
     }
@@ -170,13 +175,30 @@ test.describe.serial('portal-ui: the Create VM form', () => {
       await expect(pressed).toHaveCount(1)
       const pressedText = (await pressed.textContent()) ?? ''
       log(`UI-47 families ${counts.map((c) => `${c.f}:${c.n}`).join(' ')}; open first: "${pressedText}"`)
-      expect(pressedText.trim().endsWith(String(biggest)), 'the family with the most templates opens first').toBe(true)
+      // The button reads "<label> <count>": its last number is the family's count.
+      const countOf = (text: string) => Number((text.trim().match(/(\d+)$/) || [])[1])
+      expect(countOf(pressedText), 'the family with the most templates opens first').toBe(biggest)
+      const shownIdsNow = () => group.locator('input[type="radio"]').evaluateAll((els) => els.map((e) => (e as HTMLInputElement).value))
+      const openFamily = templates.filter((t) => counts.find((c) => c.n === biggest)!.f === familyOf(t.os))
+      const openIds = await shownIdsNow()
+      for (const template of templates.filter((t) => openIds.includes(t.id))) {
+        const row = group.locator(`label:has(input[type="radio"][value="${template.id}"])`)
+        await expect(row).toContainText(template.name)
+        if (template.description) {
+          await expect(row).toContainText(template.description)
+        }
+      }
+      expect(openIds.length, 'the open family shows all its templates').toBe(openFamily.length)
       const other = dialog.locator('button[aria-pressed="false"]').first()
+      const otherText = (await other.textContent()) ?? ''
       await other.click()
       await expect(other).toHaveAttribute('aria-pressed', 'true')
-      const shownIds = await group.locator('input[type="radio"]').evaluateAll((els) => els.map((e) => (e as HTMLInputElement).value))
-      const otherFamily = templates.filter((t) => shownIds.includes(t.id)).map((t) => familyOf(t.os))
-      expect(new Set(otherFamily).size, 'only the picked family shows').toBe(1)
+      const shownIds = await shownIdsNow()
+      const shownFamilies = new Set(templates.filter((t) => shownIds.includes(t.id)).map((t) => familyOf(t.os)))
+      expect(shownFamilies.size, 'only the picked family shows').toBe(1)
+      const picked = [...shownFamilies][0]
+      expect(shownIds.sort(), 'exactly the picked family').toEqual(templates.filter((t) => familyOf(t.os) === picked).map((t) => t.id).sort())
+      expect(countOf(otherText), 'the family button counts its templates').toBe(shownIds.length)
       await page.screenshot({ path: `${RESULTS}/UI-47-families.png` })
     } else {
       await expect(familyButtons).toHaveCount(0)
@@ -273,6 +295,9 @@ test.describe.serial('portal-ui: the Create VM form', () => {
     const offerings = await get('anonymous', '/v1/vm-offerings') as Offering[]
     const network = await runNetwork()
     const mine: string[] = []
+    const page = await pageOf('tenant')
+    let held: any = null
+    try {
     for (const n of [1, 2]) {
       const name = nameOf(`uikey${n}`)
       const reply = await call('tenant', 'POST', '/v1/tenant/ssh-keys', { name, publicKey: ed25519PublicKey(name) }, newKey())
@@ -280,8 +305,6 @@ test.describe.serial('portal-ui: the Create VM form', () => {
       const keys = await get('tenant', '/v1/tenant/ssh-keys') as Array<{ id: string, name: string }>
       mine.push(keys.find((k) => k.name === name)!.id)
     }
-    const page = await pageOf('tenant')
-    let held: any = null
     await page.route('**/v1/tenant/vms', async (route) => {
       if (route.request().method() === 'POST') {
         held = route.request().postDataJSON()
@@ -290,7 +313,6 @@ test.describe.serial('portal-ui: the Create VM form', () => {
       }
       await route.continue()
     })
-    try {
       const keys = await get('tenant', '/v1/tenant/ssh-keys') as Array<{ id: string, name: string, fingerprint: string }>
       log(`UI-49 beta-user keys: ${keys.length} (${mine.length} made by this case)`)
       const dialog = await openForm(page, 'en')
