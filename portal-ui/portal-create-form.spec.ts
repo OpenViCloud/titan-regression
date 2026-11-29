@@ -289,7 +289,7 @@ test.describe.serial('portal-ui: the Create VM form', () => {
   // titan-ops features/vm/design.md#vm-create-form · OpenViCloud/titan-cloud-console:portal/src/components/VmCreateModal.tsx
   // (sshListOpen: the list renders only while open; sshKeysPicked; with no key, the noSshKeys sentence and a Link to /ssh-keys) ·
   // OpenViCloud/titan-cloud-console:portal/src/i18n/en.ts (vmCreate.sshKeysNonePicked, sshKeysPicked, sshKeysHint, noSshKeysBefore,
-  // noSshKeysLink, noSshKeysAfter) · titan-ops features/vm/design.md#vm-create (body sshKeyIds)
+  // noSshKeysLink, noSshKeysAfter) · titan-ops features/vm/design.md#vm-create-flow (body sshKeyIds)
   test('UI-49 the SSH key list: closed with "None picked", open lists the keys, two picked go in sshKeyIds; no key shows the link to SSH keys', async () => {
     const { clusterId, templateId } = await envOf()
     const offerings = await get('anonymous', '/v1/vm-offerings') as Offering[]
