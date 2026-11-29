@@ -114,7 +114,9 @@ test.describe.serial('contract', () => {
   // OpenViCloud/titan-control-plane:Titan.Infrastructure/Endpoints/Catalog/SyncTemplatesEndpoint.cs,
   // OpenViCloud/titan-control-plane:Titan.Infrastructure/Endpoints/Admin/ListAdminClustersEndpoint.cs,
   // OpenViCloud/titan-control-plane:Titan.Infrastructure/Endpoints/Admin/GetProviderClientCertificateEndpoint.cs,
-  // OpenViCloud/titan-control-plane:Titan.Infrastructure/Endpoints/Admin/TestAdminClusterEndpoint.cs (Configure: Roles("platform-admin"))
+  // OpenViCloud/titan-control-plane:Titan.Infrastructure/Endpoints/Admin/TestAdminClusterEndpoint.cs,
+  // OpenViCloud/titan-control-plane:Titan.Infrastructure/Endpoints/Catalog/ListAdminFunctionRuntimesEndpoint.cs,
+  // OpenViCloud/titan-control-plane:Titan.Infrastructure/Endpoints/Catalog/SyncFunctionRuntimesEndpoint.cs (Configure: Roles("platform-admin"))
   // · OpenViCloud/titan-control-plane:Titan.Infrastructure/Endpoints/Catalog/UpdateVmOfferingPriceEndpoint.cs (Configure: Roles("platform-admin");
   // UpdateVmOfferingPriceValidator: pricePerHour > 0, so the body sent here could not change a price even past a broken role gate)
   // · OpenViCloud/titan-control-plane:Titan.Infrastructure/Auth/TenantResolutionMiddleware.cs InvokeAsync (no user ⇒ next: the 401 is the bearer scheme's)
@@ -128,6 +130,8 @@ test.describe.serial('contract', () => {
       { method: 'GET', path: '/v1/admin/billing/receivables' },
       { method: 'GET', path: '/v1/admin/templates' },
       { method: 'POST', path: '/v1/admin/templates/sync' },
+      { method: 'GET', path: '/v1/admin/function-runtimes' },
+      { method: 'POST', path: '/v1/admin/function-runtimes/sync' },
       { method: 'PATCH', path: '/v1/admin/vm-offerings/s/price', body: { pricePerHour: 0 } },
       { method: 'GET', path: '/v1/admin/clusters' },
       { method: 'GET', path: '/v1/admin/clusters/client-certificate' },
