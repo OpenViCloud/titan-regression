@@ -426,7 +426,7 @@ test.describe.serial('billing', () => {
   // (ResourceType, ResourceId), named from the usage snapshot, amount UsageRecord.TotalVnd of its records) ·
   // OpenViCloud/titan-control-plane:Titan.Domain/Aggregates/Invoice/Invoice.cs (Generate: DueAt = IssuedAt + PaymentTermDays (7), Total = Σ items) ·
   // OpenViCloud/titan-control-plane:Titan.Application/Queries/Billing/UsageRecord/GetTenantBillingSummaryQueryHandler.cs (HandleAsync: perVm = raw Σ
-  // of the VM's COMPUTE records; totalCost = COMPUTE + DISK + SNAPSHOT, the same records the invoice groups) ·
+  // of the VM's COMPUTE records; totalCost = COMPUTE + DISK + SNAPSHOT + FUNCTION, the same records the invoice groups) ·
   // titan-ops features/billing/invoice/design.md#invoice-generation · titan-ops architecture/money-and-wallet.md#round-once
   test('BIL-17 the previous month invoice of the lane tenant: one invoice, due 7 days after issue, total = Σ items, one COMPUTE item per VM rounded once', async () => {
     const now = new Date()
