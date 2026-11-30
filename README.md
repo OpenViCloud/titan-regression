@@ -270,7 +270,7 @@ spec of `phase4/`; `site` — the public site through a browser on the agent's m
 `worker`, `control-plane-image` — read-only `gh`/`curl`/`kubectl` and `go test` of a worker clone on the agent's machine;
 `function` — the API with two tenants' API tokens and `kubectl` on the function cluster, on the Ubuntu dev machine; FUNC-19 and FUNC-37 also read, read-only, the environment's control plane log and its Postgres, and FUNC-39 its Postgres and holds the node's CPU with a pod of its own; FUNC-29 suspends and reactivates tenant B with the admin portal's Suspend and Activate buttons, an admin signed in (dev has no admin token for the agent), and reads, read-only, the command rows' `created_at` in the environment's Postgres.
 
-Six things change state every tenant of the environment shares: ADM-06 (a global price), FUNC-09 (the environment's control plane scaled to 0), ADM-15 (the cluster's
+Seven things change state every tenant of the environment shares: ADM-06 (a global price), FUNC-09 (the environment's control plane scaled to 0), FUNC-39 (the function cluster's node CPU held by a pod of its own, dev only), ADM-15 (the cluster's
 `incus-worker` stopped, and `incus-worker-inventory` where it runs), `billing/seed-invoices.sql` (written straight into the database), the `L-x` writes on the
 Incus host, and the Jobs of BAK-20, BAK-22, BAK-28 and BAK-36 from CronJob `control-plane-job-backup-schedule` (each a pass of every tenant's backups of the day, early). On prd they run only until the first real customer is approved
 (`titan-ops status/known-state.md#first-real-customer`).
