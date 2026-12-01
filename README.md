@@ -272,7 +272,7 @@ spec of `phase4/`; `site` — the public site through a browser on the agent's m
 
 Eight things change state every tenant of the environment shares: ADM-06 (a global price), FUNC-09 (the environment's control plane scaled to 0), FUNC-39 (the function cluster's node CPU held by a pod of its own, dev only), ADM-15 (the cluster's
 `incus-worker` stopped, and `incus-worker-inventory` where it runs), `billing/seed-invoices.sql` (written straight into the database), the `L-x` writes on the
-Incus host, the Jobs of BAK-20, BAK-22, BAK-28 and BAK-36 from CronJob `control-plane-job-backup-schedule` (each a pass of every tenant's backups of the day, early), and the Job of FUNC-42 from CronJob `control-plane-job-function-code-cleanup` (a pass of every tenant's function-code cleanup, early; dev only). On prd the others run only until the first real customer is approved
+Incus host, the Jobs of BAK-20, BAK-22, BAK-28 and BAK-36 from CronJob `control-plane-job-backup-schedule` (each a pass of every tenant's backups of the day, early), and the Job of FUNC-42 from CronJob `control-plane-job-function-code-cleanup` (a pass of every tenant's function-code cleanup, early; dev only). On prd the BAK Jobs run only until the first real customer is approved
 (`titan-ops status/known-state.md#first-real-customer`).
 Until the specs are split or skip themselves, that stops the whole `admin` module (ADM-03 shares the serial
 `admin/admin.spec.ts` with ADM-06, and `run-module.sh` runs the whole directory, ADM-08 and ADM-09 included) and CC-03
