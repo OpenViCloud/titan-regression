@@ -114,7 +114,7 @@ NET-11..NET-13 lấy `/64` IPv6 từ khối của cluster và nâng `maxNetworks
 
 ## vm
 
-Lượt prd chạy SSH-08 và CSL-06 (trong SSH-08) bằng job riêng `vm/ssh-sessions` (`vm/ssh-sessions/ssh-sessions.spec.ts`, cùng thân case với `vm/vm.spec.ts` qua `lib/ssh.ts`). Phiên console tính chung giới hạn 5 phiên mỗi tenant với SSH: CSL-03…CSL-05 và UI-36 mở phiên console của `beta-user`; CSL-06 thử mở khi đủ 5 phiên.
+Lượt prd chạy SSH-08 và CSL-06 (trong SSH-08) bằng job riêng `vm/ssh-sessions` (`vm/ssh-sessions/ssh-sessions.spec.ts`, cùng thân case với `vm/vm.spec.ts` qua `lib/ssh.ts`). Phiên console tính chung giới hạn 5 phiên mỗi tenant với SSH: CSL-03…CSL-05 và UI-36 mở phiên console của `beta-user`, UI-40 mở phiên SSH khi đợi guest; CSL-06 thử mở khi đủ 5 phiên.
 
 | ID | Khi | Kỳ vọng | Nguồn |
 |---|---|---|---|
