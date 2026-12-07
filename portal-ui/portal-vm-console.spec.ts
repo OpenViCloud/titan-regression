@@ -1,7 +1,7 @@
 import { test, expect, type Locator, type Page, type Route } from '@playwright/test'
-import { generateKeyPairSync, randomBytes } from 'node:crypto'
+import { generateKeyPairSync } from 'node:crypto'
 import { PORTAL, closeSessions, pageOf, useBrowser } from './auth'
-import { API, RESULTS, bodyOf, call, expectStatus, get, log, newKey, sleep, startLog } from './api'
+import { RESULTS, bodyOf, call, expectStatus, get, log, newKey, sleep, startLog } from './api'
 import { cleanUp } from './clean-up'
 import { RUN, envOf, nameOf, runNetwork, runs, waitVm } from './fixtures'
 import { chooseLocation, chooseTemplateAndSize } from './vm-form'
@@ -29,7 +29,6 @@ type FormWords = {
   stopTimeout: string
   userData: string
   submit: string
-  passwordLength: string
   stopTimeoutRange: string
   userDataTooLarge32770: string
   access: string
@@ -52,7 +51,6 @@ const FORM: Record<'en' | 'vi', FormWords> = {
     stopTimeout: 'Stop timeout (seconds)',
     userData: 'Cloud-init user data',
     submit: 'Create VM',
-    passwordLength: 'The console password must be 12 to 72 characters.',
     stopTimeoutRange: 'The stop timeout must be a whole number of seconds from 30 to 1800.',
     userDataTooLarge32770: 'Cloud-init user data is 32770 bytes; the limit is 32768.',
     access: 'Access (optional)',
@@ -73,7 +71,6 @@ const FORM: Record<'en' | 'vi', FormWords> = {
     stopTimeout: 'Thời gian dừng (giây)',
     userData: 'Cloud-init user data',
     submit: 'Tạo VM',
-    passwordLength: 'Mật khẩu console phải từ 12 đến 72 ký tự.',
     stopTimeoutRange: 'Thời gian dừng phải là số giây nguyên, từ 30 đến 1800.',
     userDataTooLarge32770: 'Cloud-init user data dài 32770 byte, vượt giới hạn 32768.',
     access: 'Truy cập (không bắt buộc)',
@@ -146,16 +143,6 @@ async function holdCreates(page: Page): Promise<{ posted: string[], release: () 
   return { posted, release: () => page.unroute(isCreate, handler) }
 }
 
-function passwordOf(length: number): string {
-  const letters = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789'
-  const bytes = randomBytes(length)
-  let password = ''
-  for (let i = 0; i < length; i++) {
-    password += letters[bytes[i] % letters.length]
-  }
-  return password
-}
-
 // A fresh OpenSSH ed25519 public key: POST /v1/tenant/ssh-keys parses the key, so random bytes would be refused.
 // The same construction as contract/contract-spec.spec.ts ed25519PublicKey.
 function ed25519PublicKey(comment: string): string {
@@ -223,15 +210,6 @@ async function deleteStrays(names: string[], known: string[]): Promise<void> {
   }
 }
 
-// Whether the cluster's serial console can attach: not on an arm64 Incus (titan-ops features/vm/design.md#vm-console,
-// VM_CONSOLE_UNAVAILABLE), but on amd64. No API names the cluster's architecture. On dev the runner pod's node and the
-// Incus host are two VMs of one machine of the same architecture (OpenViCloud/titan-local-cluster:docs/topology.md);
-// the release environment's cluster is amd64 (plan.md:158, CSL-03). The same rule as vm/vm.spec.ts serialConsoleAttaches.
-function serialConsoleAttaches(): boolean {
-  const onDev = new URL(API).hostname.endsWith('.localhost')
-  return !onDev || process.arch === 'x64'
-}
-
 async function until(seen: () => boolean, ms: number): Promise<boolean> {
   const end = Date.now() + ms
   while (Date.now() < end) {
@@ -239,19 +217,6 @@ async function until(seen: () => boolean, ms: number): Promise<boolean> {
       return true
     }
     await sleep(500)
-  }
-  return seen()
-}
-
-// Up to every 30 s until `seen`, the session closes, or the deadline: `send` once per round, then wait out the round.
-async function everyThirtySeconds(send: () => Promise<void>, seen: () => boolean, closed: () => boolean, deadline: number): Promise<boolean> {
-  while (Date.now() < deadline && !closed()) {
-    const round = Date.now()
-    await send()
-    const left = Math.min(round + 30_000, deadline) - Date.now()
-    if (await until(() => seen() || closed(), Math.max(left, 0))) {
-      return seen()
-    }
   }
   return seen()
 }

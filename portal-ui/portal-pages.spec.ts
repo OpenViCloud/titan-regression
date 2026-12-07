@@ -82,8 +82,8 @@ test.describe.serial('portal-ui pages', () => {
     const page = await pageOf('tenant')
     await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: PORTAL })
     const words = {
-      en: { title: 'Connect', cli: 'OpenViCloud CLI', ipv6: 'SSH over public IPv6', none: 'Not enabled', copyCli: 'Copy the CLI command', copied: 'Command copied', copy: 'Copy', failed: 'Could not copy. Select the command and copy it yourself.' },
-      vi: { title: 'Kết nối', cli: 'OpenViCloud CLI', ipv6: 'SSH qua IPv6 công khai', none: 'Chưa bật', copyCli: 'Sao chép câu lệnh CLI', copied: 'Đã sao chép câu lệnh', copy: 'Sao chép', failed: 'Không sao chép được. Hãy chọn câu lệnh và tự sao chép.' },
+      en: { title: 'Connect', cli: 'OpenViCloud CLI', ipv6: 'SSH over public IPv6', none: 'Not enabled', copyCli: 'Copy the CLI command', copied: 'Command copied', failed: 'Could not copy. Select the command and copy it yourself.' },
+      vi: { title: 'Kết nối', cli: 'OpenViCloud CLI', ipv6: 'SSH qua IPv6 công khai', none: 'Chưa bật', copyCli: 'Sao chép câu lệnh CLI', copied: 'Đã sao chép câu lệnh', failed: 'Không sao chép được. Hãy chọn câu lệnh và tự sao chép.' },
     }
     for (const lang of ['en', 'vi'] as const) {
       const w = words[lang]

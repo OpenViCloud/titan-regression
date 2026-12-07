@@ -257,19 +257,6 @@ function openConsole(vmId: string, ticket: string | null): Promise<Ws> {
   return openWs(`/v1/tenant/vms/${vmId}/console${query}`, false)
 }
 
-// Up to every 30 s until `seen` or the deadline: `send` once per round, then wait out what is left of the round.
-async function everyThirtySeconds(ws: Ws, send: () => Promise<void>, seen: () => boolean, deadline: number): Promise<boolean> {
-  while (Date.now() < deadline && !ws.isClosed()) {
-    const round = Date.now()
-    await send()
-    const left = Math.min(round + 30_000, deadline) - Date.now()
-    if (await ws.until(() => seen() || ws.isClosed(), Math.max(left, 0))) {
-      return seen()
-    }
-  }
-  return seen()
-}
-
 // A fresh ed25519 public key in OpenSSH form (RFC 8709: string "ssh-ed25519", string the 32-byte key), its private half
 // discarded: the key additions below need a key of the tenant, never a login with it (CLI-22 logs in with an added key).
 function newEd25519PublicKey(comment: string): string {
@@ -1242,7 +1229,7 @@ test.describe.serial('vm', () => {
   })
 
   // The body is lib/ssh.ts fiveSessionsThenRefused, shared with vm/ssh-sessions/ssh-sessions.spec.ts. Runs once vmB is gone
-  // (VM-17) and VM-34's VM too (CSL-05), with vmA the only VM of the module running: two VMs booting together on dev's
+  // (VM-17) and the console VM too (CSL-05), with vmA the only VM of the module running: two VMs booting together on dev's
   // Incus host left a guest's sshd coming and going, once in emergency mode (dev 2026-11-14). VM-07 left vmA stopped:
   // this case starts it; CSL-06 stops it again, as the cases after it expect.
   test('SSH-08 five SSH sessions open (101), the sixth is 422 VM_SESSION_LIMIT_REACHED; one opens again after they close', async () => {
