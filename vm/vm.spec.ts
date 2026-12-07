@@ -257,28 +257,6 @@ function openConsole(vmId: string, ticket: string | null): Promise<Ws> {
   return openWs(`/v1/tenant/vms/${vmId}/console${query}`, false)
 }
 
-// Whether the cluster's serial console can attach: not on an arm64 Incus (titan-ops features/vm/design.md#vm-console,
-// VM_CONSOLE_UNAVAILABLE), but on amd64. No API names the cluster's architecture. On dev the runner pod's node and the
-// Incus host are two VMs of one machine of the same architecture (OpenViCloud/titan-local-cluster:docs/topology.md,
-// macOS and Ubuntu deployments); the release environment's cluster is amd64 (plan.md:158, CSL-03).
-function serialConsoleAttaches(): boolean {
-  const onDev = new URL(API).hostname.endsWith('.localhost')
-  return !onDev || process.arch === 'x64'
-}
-
-// Up to every 30 s until `seen` or the deadline: `send` once per round, then wait out what is left of the round.
-async function everyThirtySeconds(ws: Ws, send: () => Promise<void>, seen: () => boolean, deadline: number): Promise<boolean> {
-  while (Date.now() < deadline && !ws.isClosed()) {
-    const round = Date.now()
-    await send()
-    const left = Math.min(round + 30_000, deadline) - Date.now()
-    if (await ws.until(() => seen() || ws.isClosed(), Math.max(left, 0))) {
-      return seen()
-    }
-  }
-  return seen()
-}
-
 // A fresh ed25519 public key in OpenSSH form (RFC 8709: string "ssh-ed25519", string the 32-byte key), its private half
 // discarded: the key additions below need a key of the tenant, never a login with it (CLI-22 logs in with an added key).
 function newEd25519PublicKey(comment: string): string {
@@ -394,8 +372,8 @@ async function consoleRefusedAtTheLimit(vmId: string, vmName: string): Promise<v
 // VM-23..25, VM-28 and VM-35 read the Incus host. Create checks run in this order
 // (OpenViCloud/titan-control-plane:Titan.Application/Commands/Compute/Vm/CreateVmCommandHandler.cs HandleAsync):
 // quota (TenantQuotaGate), cluster, name, network, offering, template — so the error cases run below the quota. At most
-// two VMs of this module run at once (dev's Incus host is small): vmA and vmB until VM-17, then the VM of VM-34 alone
-// (vmA stopped) until CSL-05 deletes it, then vmA alone for SSH-08 and CSL-06.
+// two VMs of this module run at once (dev's Incus host is small): vmA and vmB until VM-17, then VM-34's VM alone (vmA stopped)
+// until it leaves Creating, then the console VM alone until CSL-05 deletes it, then vmA alone for SSH-08 and CSL-06.
 test.describe.serial('vm', () => {
   test.describe.configure({ timeout: 15 * 60_000 })
 
@@ -408,11 +386,12 @@ test.describe.serial('vm', () => {
   const made: string[] = []
   let vmA = ''
   let vmB = ''
-  // VM-34's VM, with a console password, for CSL-04 and CSL-05.
+  // VM-34's VM, deleted as soon as it leaves Creating.
   const namePw = `rg-vmpw-${RUN}`
   let vmPw = ''
-  let consolePassword = ''
-  // CSL-04's session, still open for CSL-05.
+  // The console VM of CSL-03..CSL-05 (no console password) and CSL-03's session, still open for CSL-04.
+  const nameCsl = `rg-vmcsl-${RUN}`
+  let vmCsl = ''
   let consoleSession: Ws | null = null
   const opened: Ws[] = []
   // SSH-10..13: the key every addition adds, saved for this module and removed in afterAll; SSH-10's first addition.
@@ -977,29 +956,6 @@ test.describe.serial('vm', () => {
     }
   })
 
-  // titan-ops features/vm/design.md#vm-console · OpenViCloud/titan-control-plane:Titan.Infrastructure/Incus/IncusExecSession.cs
-  // (OpenConsoleAsync: the console operation not Running after its 1 s read ⇒ VM_CONSOLE_UNAVAILABLE) ·
-  // OpenViCloud/titan-control-plane:Titan.Infrastructure/Endpoints/Vm/OpenVmConsoleEndpoint.cs (RunAsync: the place is held with
-  // `await using`, so a refusal gives it back; RequestVmConsoleCommand only once Incus attached; CloseAsync 4000 + 422).
-  // Measured on vmB; no other job opens an SSH or console session of the tenant meanwhile.
-  test('CSL-03 on an arm64 cluster every console closes 4422 VM_CONSOLE_UNAVAILABLE, six times in a row, and records nothing', async () => {
-    test.skip(serialConsoleAttaches(), 'N/A: amd64 cluster, the serial console attaches (CSL-04 measures it)')
-    test.setTimeout(10 * 60_000)
-    expect(runs(await getVm(vmB))).toBe(true)
-    const before = countOf(await activityOf(nameB), 'vm.console_requested')
-    for (let i = 1; i <= 6; i++) {
-      const ws = await openConsole(vmB, await issueTicket(vmB))
-      opened.push(ws)
-      expect(ws.status, `console ${i}: ${ws.code}`).toBe(101)
-      await ws.until(() => ws.isClosed(), 45_000)
-      log(`CSL-03 console ${i} → 101, closed ${ws.closeCode} ${ws.closeReason}`)
-      ws.destroy()
-      expect(ws.closeCode, `console ${i}`).toBe(4422)
-      expect(ws.closeReason, `console ${i}`).toBe('VM_CONSOLE_UNAVAILABLE')
-    }
-    expect(countOf(await activityOf(nameB), 'vm.console_requested')).toBe(before)
-  })
-
   // OpenViCloud/titan-control-plane:Titan.Application/Commands/Compute/Vm/StopVmCommandHandler.cs HandleAsync (Vm.IsStopWaitingOrStopped: a stop repeated while it
   // waits sends nothing) · OpenViCloud/titan-control-plane:Titan.Domain/Aggregates/Vm/Vm.Start.cs Start (start while another request waits)
   test('VM-07 start while a stop waits is 422 VM_INVALID_STATUS', async () => {
@@ -1096,8 +1052,9 @@ test.describe.serial('vm', () => {
   // titan-ops features/vm/design.md#console-password · OpenViCloud/titan-control-plane:Titan.Infrastructure/Endpoints/Vm/CreateVmValidator.cs
   // (CreateVmValidator: ConsolePassword Length(12, 72), a message without the value; StopTimeoutSeconds) ·
   // titan-ops features/vm/design.md#vm-stop-timeout · OpenViCloud/titan-control-plane:Titan.Application/Queries/Compute/Vm/Contracts/VmQueryResult.cs
-  // (VmQueryResult: no ConsolePassword). Made once vmB is gone (VM-17) and vmA is stopped (VM-07), so it runs alone; CSL-05
-  // deletes it.
+  // (VmQueryResult: no ConsolePassword). Made once vmB is gone (VM-17) and vmA is stopped (VM-07), so it runs alone. The
+  // field is still accepted and ignored by the console (it opens a shell with no password); the VM is deleted as soon as it
+  // leaves Creating, so CSL-03 runs alone on its own VM.
   test('VM-34 a console password of 11, 73 or 0 characters is 400 without echoing it; 12 characters with stopTimeoutSeconds 30 is 202, and no read shows the password', async () => {
     const { clusterId, templateId, smallTier } = await envOf()
     const base = { name: namePw, networkId, vmOfferingId: smallTier, templateId, clusterId, diskSizeGb: null }
@@ -1111,7 +1068,7 @@ test.describe.serial('vm', () => {
     }
     expect((await get('tenant', '/v1/tenant/vms') as any[]).filter((v) => v.name === namePw)).toEqual([])
 
-    consolePassword = passwordOf(12)
+    const consolePassword = passwordOf(12)
     vmPw = await createVm(namePw, smallTier, networkId, { consolePassword, stopTimeoutSeconds: 30 })
     made.push(vmPw)
     const vm = await getVm(vmPw)
@@ -1122,105 +1079,157 @@ test.describe.serial('vm', () => {
       expect('consolePassword' in shape, `${label} has no consolePassword`).toBe(false)
       expect(JSON.stringify(shape).includes(consolePassword), `${label} does not hold the password`).toBe(false)
     }
+    // A VM still Creating is not deleted under its create; the last read is done.
+    await waitVm('VM-34 the VM leaves Creating', vmPw, (v) => v.status !== 'Creating')
+    await deleteVmAndWait(vmPw)
+    vmPw = ''
   })
 
-  // titan-ops features/vm/design.md#vm-console · titan-ops features/vm/design.md#console-password (the password works once
-  // cloud-init's last stage ran) · OpenViCloud/titan-control-plane:Titan.Infrastructure/Sessions/ConsoleRelay.cs (WindowResizeOf:
-  // the resize text frame becomes Incus's window-resize) · lxc/incus@v7.0.1:cmd/incusd/instance_console.go (window-resize sets the
-  // size of Incus's own console fd with linux.SetPtySize: a VM's console is its serial port, so the guest's tty keeps its own size and
-  // `stty size` only shows that the shell answers) · OpenViCloud/titan-control-plane:Titan.Infrastructure/Endpoints/Vm/OpenVmConsoleEndpoint.cs
-  // (RunAsync: RequestVmConsoleCommand once Incus attached, one vm.console_requested per session that opens).
-  test('CSL-04 on an amd64 cluster the console shows login:, takes ubuntu and the console password, the shell answers stty size; it opens again 5 s after a close', async () => {
-    test.skip(!serialConsoleAttaches(), 'N/A: arm64 cluster, the serial console does not attach (CSL-03)')
+  // titan-ops features/vm/design.md#vm-console · OpenViCloud/titan-control-plane:Titan.Infrastructure/Incus/IncusExecSession.cs
+  // (IncusShellConnector, EnsureShellUserAsync: the guest agent runs a shell as ubuntu, who has sudo, no password) ·
+  // OpenViCloud/titan-control-plane:Titan.Infrastructure/Endpoints/Vm/OpenVmConsoleEndpoint.cs (RunAsync: a guest that is not
+  // ready closes 4422 VM_AGENT_NOT_READY and gives the place back; RequestVmConsoleCommand only once the shell attached, so one
+  // vm.console_requested per session that opened; CloseAsync). The VM is created without a console password and no other
+  // module opens an SSH or console session of the tenant meanwhile.
+  test('CSL-03 the console is a shell as ubuntu through the guest agent with no password; a guest that is not ready closes 4422 VM_AGENT_NOT_READY and records nothing', async () => {
     test.setTimeout(25 * 60_000)
-    await waitVm('CSL-04 VM-34\'s VM runs', vmPw, (v) => runs(v))
-    const before = countOf(await activityOf(namePw), 'vm.console_requested')
+    const { smallTier } = await envOf()
+    vmCsl = await createVm(nameCsl, smallTier, networkId)
+    made.push(vmCsl)
+    await waitVm('CSL-03 the VM runs', vmCsl, (v) => runs(v))
+    const before = countOf(await activityOf(nameCsl), 'vm.console_requested')
 
-    const first = await openConsole(vmPw, await issueTicket(vmPw))
-    opened.push(first)
-    expect(first.status, first.code).toBe(101)
     const deadline = Date.now() + 10 * 60_000
-    first.sendText(JSON.stringify({ type: 'resize', cols: 120, rows: 40 }))
-    const sawLogin = await everyThirtySeconds(first, async () => first.sendBinary('\r'),
-      () => first.textSince(0).includes('login:'), deadline)
-    log(`CSL-04 login: ${sawLogin} after ${Math.round((Date.now() + 10 * 60_000 - deadline) / 1000)} s; closed ${first.closeCode} ${first.closeReason}`)
-    expect(first.closeCode, `closed ${first.closeReason}`).toBeNull()
-    expect(sawLogin, 'login: within 10 minutes').toBe(true)
+    let session: Ws | null = null
+    let refused = 0
+    while (session === null && Date.now() < deadline) {
+      const ws = await openConsole(vmCsl, await issueTicket(vmCsl))
+      opened.push(ws)
+      expect(ws.status, `console ${refused + 1}: ${ws.code}`).toBe(101)
+      await ws.until(() => ws.bytes() > 0 || ws.isClosed(), 30_000)
+      if (ws.isClosed() && ws.bytes() === 0) {
+        log(`CSL-03 console ${refused + 1} → 101, closed ${ws.closeCode} ${ws.closeReason}`)
+        ws.destroy()
+        expect(ws.closeCode, `console ${refused + 1}`).toBe(4422)
+        expect(ws.closeReason, `console ${refused + 1}`).toBe('VM_AGENT_NOT_READY')
+        expect(countOf(await activityOf(nameCsl), 'vm.console_requested'), 'a refused console records nothing').toBe(before)
+        refused += 1
+        await sleep(15_000)
+        continue
+      }
+      session = ws
+    }
+    log(`CSL-03 ${refused} consoles refused before the shell opened`)
+    expect(session, 'a shell within 10 minutes').not.toBeNull()
+    const shell = session!
 
-    let mark = 0
-    const loggedIn = await everyThirtySeconds(first, async () => {
-      mark = first.bytes()
-      first.sendBinary('ubuntu\r')
-      await first.until(() => first.textSince(mark).includes('assword:'), 15_000)
-      first.sendBinary(`${consolePassword}\r`)
-    }, () => first.textSince(mark).includes('ubuntu@'), deadline)
-    log(`CSL-04 prompt ubuntu@: ${loggedIn} after ${Math.round((Date.now() + 10 * 60_000 - deadline) / 1000)} s; closed ${first.closeCode} ${first.closeReason}`)
-    expect(first.closeCode, `closed ${first.closeReason}`).toBeNull()
-    expect(loggedIn, 'the ubuntu@ prompt within 10 minutes').toBe(true)
+    if (!(await shell.until(() => shell.textSince(0).includes('ubuntu@'), 20_000))) {
+      shell.sendBinary('\r')
+    }
+    const prompt = await shell.until(() => shell.textSince(0).includes('ubuntu@'), 30_000)
+    log(`CSL-03 prompt ubuntu@: ${prompt}; closed ${shell.closeCode} ${shell.closeReason}`)
+    expect(prompt, 'a prompt ubuntu@').toBe(true)
+    expect(shell.textSince(0).toLowerCase().includes('password'), 'no password is asked').toBe(false)
 
-    mark = first.bytes()
-    first.sendBinary('stty size\r')
-    const sizeLine = /(?:^|[^0-9A-Za-z])\d+ \d+\r*\n/ // the shell may print bracketed-paste escapes before the line
-    await first.until(() => sizeLine.test(first.textSince(mark)), 15_000)
-    log(`CSL-04 stty size → ${JSON.stringify(first.textSince(mark).slice(0, 120))}`)
-    expect(first.textSince(mark)).toMatch(sizeLine)
+    const mark = shell.bytes()
+    shell.sendBinary('echo WHO=$(id -un) SUDO=$(sudo -n id -u) TERM=$TERM\r')
+    const answered = await shell.until(() => shell.textSince(mark).includes('WHO=ubuntu SUDO=0 TERM=xterm-256color'), 30_000)
+    log(`CSL-03 answer ${JSON.stringify(shell.textSince(mark).slice(0, 160))}`)
+    expect(answered, 'WHO=ubuntu SUDO=0 TERM=xterm-256color').toBe(true)
+    expect(shell.closeCode).toBeNull()
+    expect(countOf(await activityOf(nameCsl), 'vm.console_requested'), 'one vm.console_requested per session that opened').toBe(before + 1)
+    consoleSession = shell
+  })
 
-    await first.end()
-    log(`CSL-04 first session ended ${first.closeCode} ${first.closeReason}`)
-    expect(countOf(await activityOf(namePw), 'vm.console_requested')).toBe(before + 1)
+  // titan-ops features/vm/design.md#vm-console · OpenViCloud/titan-control-plane:Titan.Infrastructure/Incus/IncusConsoleSession.cs
+  // (DisposeAsync: closing the control socket kills the shell, a background job of the guest keeps running) ·
+  // OpenViCloud/titan-control-plane:Titan.Infrastructure/Sessions/ConsoleRelay.cs (WindowResizeOf: the resize text frame
+  // becomes the shell's window size) · OpenViCloud/titan-control-plane:Titan.Infrastructure/Endpoints/Vm/OpenVmConsoleEndpoint.cs
+  // (RunAsync: one vm.console_requested per session that opens; `exit` ends the session: reason "the session ended").
+  test('CSL-04 resize gives stty size 40 120; closing kills the shell and a background job survives; exit ends the session', async () => {
+    test.setTimeout(10 * 60_000)
+    const first = consoleSession
+    expect(first !== null && !first.isClosed(), "CSL-03's session is still open").toBe(true)
+    const before = countOf(await activityOf(nameCsl), 'vm.console_requested')
+
+    first!.sendText(JSON.stringify({ type: 'resize', cols: 120, rows: 40 }))
+    await sleep(1_000)
+    let mark = first!.bytes()
+    first!.sendBinary('stty size; echo $$ > /tmp/csl04-pid; sleep 600 &\r')
+    const sizeLine = /(?:^|[^0-9A-Za-z])40 120\r*\n/ // the shell may print bracketed-paste escapes before the line
+    const sized = await first!.until(() => sizeLine.test(first!.textSince(mark)), 30_000)
+    log(`CSL-04 stty size → ${JSON.stringify(first!.textSince(mark).slice(0, 160))}`)
+    expect(sized, 'stty size is 40 120').toBe(true)
+    await first!.end()
+    consoleSession = null
+    log(`CSL-04 first session ended ${first!.closeCode} ${first!.closeReason}`)
 
     await sleep(5_000)
-    const again = await openConsole(vmPw, await issueTicket(vmPw))
+    const again = await openConsole(vmCsl, await issueTicket(vmCsl))
     opened.push(again)
     expect(again.status, again.code).toBe(101)
-    consoleSession = again
-    // Whether 5 s is enough for Incus to let the console go is not measured: a busy console closes 4422 VM_CONSOLE_BUSY
-    // and records nothing.
-    await pollUntil('CSL-04 the session opened again', async () => countOf(await activityOf(namePw), 'vm.console_requested'),
-      (count) => count === before + 2 || again.isClosed(), (count) => `vm.console_requested ${count - before} closed ${again.closeCode} ${again.closeReason}`,
-      30_000, 2_000)
-    log(`CSL-04 reopened: closed ${again.closeCode} ${again.closeReason}`)
-    expect(countOf(await activityOf(namePw), 'vm.console_requested'), 'one vm.console_requested per session that opened')
-      .toBe(before + (again.isClosed() ? 1 : 2))
+    mark = again.bytes()
+    again.sendBinary('kill -0 $(cat /tmp/csl04-pid) 2>&1; pgrep -c -u ubuntu -x sleep\r')
+    const checked = await again.until(() => again.textSince(mark).includes('No such process') && /(?:^|\n)1\r*\n/.test(again.textSince(mark)), 60_000)
+    log(`CSL-04 after reopening ${JSON.stringify(again.textSince(mark).slice(0, 200))}`)
+    expect(checked, 'the old shell is dead and the background sleep still runs').toBe(true)
+
+    again.sendBinary('exit\r')
+    const ended = await again.until(() => again.isClosed(), 30_000)
+    log(`CSL-04 exit → closed ${again.closeCode} ${again.closeReason}`)
+    expect(ended, 'exit closes the websocket').toBe(true)
+    expect(again.closeReason).toBe('the session ended')
+    again.destroy()
+    expect(countOf(await activityOf(nameCsl), 'vm.console_requested'), 'one vm.console_requested per session that opened').toBe(before + 1)
   })
 
-  // titan-ops features/vm/design.md#vm-console · OpenViCloud/titan-control-plane:Titan.Infrastructure/Incus/IncusClient.cs
-  // (StartConsoleAsync: Incus's "already connected" ⇒ VM_CONSOLE_BUSY; no `force`, so the open console is not taken over).
-  // Deletes VM-34's VM after, before SSH-08 starts vmA.
-  test('CSL-05 on an amd64 cluster a second console on the same VM closes 4422 VM_CONSOLE_BUSY while the first still answers', async () => {
+  // titan-ops features/vm/design.md#vm-console · OpenViCloud/titan-control-plane:Titan.Infrastructure/Incus/IncusConsoleSession.cs
+  // (DisposeAsync) · OpenViCloud/titan-control-plane:Titan.Infrastructure/Endpoints/Vm/OpenVmConsoleEndpoint.cs (RunAsync: a
+  // second session is its own shell, not VM_CONSOLE_BUSY). Deletes the console VM after, before SSH-08 starts vmA.
+  test('CSL-05 two consoles on one VM are two shells: both answer as ubuntu, none closes VM_CONSOLE_BUSY', async () => {
     test.setTimeout(10 * 60_000)
+    const sessions: Ws[] = []
     try {
-      test.skip(!serialConsoleAttaches(), 'N/A: arm64 cluster, the serial console does not attach (CSL-03)')
-      const first = consoleSession
-      expect(first !== null && !first.isClosed(), 'CSL-04\'s session is still open').toBe(true)
-      const second = await openConsole(vmPw, await issueTicket(vmPw))
-      opened.push(second)
-      expect(second.status, second.code).toBe(101)
-      await second.until(() => second.isClosed(), 45_000)
-      log(`CSL-05 second console closed ${second.closeCode} ${second.closeReason}`)
-      second.destroy()
-      expect(second.closeCode).toBe(4422)
-      expect(second.closeReason).toBe('VM_CONSOLE_BUSY')
+      const before = countOf(await activityOf(nameCsl), 'vm.console_requested')
+      const one = await openConsole(vmCsl, await issueTicket(vmCsl))
+      opened.push(one)
+      sessions.push(one)
+      expect(one.status, one.code).toBe(101)
+      const two = await openConsole(vmCsl, await issueTicket(vmCsl))
+      opened.push(two)
+      sessions.push(two)
+      expect(two.status, two.code).toBe(101)
 
-      const mark = first!.bytes()
-      first!.sendBinary('\r')
-      const answered = await first!.until(() => first!.bytes() > mark, 15_000)
-      log(`CSL-05 first session after \\r: ${JSON.stringify(first!.textSince(mark).slice(0, 80))} closed ${first!.closeCode}`)
-      expect(answered, 'the first session answers').toBe(true)
-      expect(first!.closeCode).toBeNull()
+      let mark = two.bytes()
+      two.sendBinary('echo SECOND=$(id -un)\r')
+      const second = await two.until(() => two.textSince(mark).includes('SECOND=ubuntu'), 60_000)
+      log(`CSL-05 second ${JSON.stringify(two.textSince(mark).slice(0, 120))} closed ${two.closeCode} ${two.closeReason}`)
+      expect(second, 'the second session answers SECOND=ubuntu').toBe(true)
+      expect(two.closeCode).toBeNull()
+
+      mark = one.bytes()
+      one.sendBinary('echo FIRST=$(id -un)\r')
+      const first = await one.until(() => one.textSince(mark).includes('FIRST=ubuntu'), 60_000)
+      log(`CSL-05 first ${JSON.stringify(one.textSince(mark).slice(0, 120))} closed ${one.closeCode} ${one.closeReason}`)
+      expect(first, 'the first session still answers FIRST=ubuntu').toBe(true)
+      expect(one.closeCode).toBeNull()
+      expect(countOf(await activityOf(nameCsl), 'vm.console_requested'), 'one vm.console_requested per session that opened').toBe(before + 2)
     } finally {
+      for (const ws of sessions) {
+        await ws.end()
+      }
       await consoleSession?.end()
       consoleSession = null
-      if (vmPw !== '') {
+      if (vmCsl !== '') {
         // A VM still Creating is not deleted under its create.
-        await waitVm('VM-34\'s VM settled', vmPw, (v) => v.status !== 'Creating')
-        await deleteVmAndWait(vmPw)
+        await waitVm('the console VM settled', vmCsl, (v) => v.status !== 'Creating')
+        await deleteVmAndWait(vmCsl)
       }
     }
   })
 
   // The body is lib/ssh.ts fiveSessionsThenRefused, shared with vm/ssh-sessions/ssh-sessions.spec.ts. Runs once vmB is gone
-  // (VM-17) and VM-34's VM too (CSL-05), with vmA the only VM of the module running: two VMs booting together on dev's
+  // (VM-17) and the console VM too (CSL-05), with vmA the only VM of the module running: two VMs booting together on dev's
   // Incus host left a guest's sshd coming and going, once in emergency mode (dev 2026-11-14). VM-07 left vmA stopped:
   // this case starts it; CSL-06 stops it again, as the cases after it expect.
   test('SSH-08 five SSH sessions open (101), the sixth is 422 VM_SESSION_LIMIT_REACHED; one opens again after they close', async () => {

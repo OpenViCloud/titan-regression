@@ -1,7 +1,7 @@
 import { test, expect, type Locator, type Page, type Route } from '@playwright/test'
-import { generateKeyPairSync, randomBytes } from 'node:crypto'
+import { generateKeyPairSync } from 'node:crypto'
 import { PORTAL, closeSessions, pageOf, useBrowser } from './auth'
-import { API, RESULTS, bodyOf, call, expectStatus, get, log, newKey, sleep, startLog } from './api'
+import { RESULTS, bodyOf, call, expectStatus, get, log, newKey, sleep, startLog } from './api'
 import { cleanUp } from './clean-up'
 import { RUN, envOf, nameOf, runNetwork, runs, waitVm } from './fixtures'
 import { chooseLocation, chooseTemplateAndSize } from './vm-form'
@@ -13,7 +13,7 @@ import { chooseLocation, chooseTemplateAndSize } from './vm-form'
 
 // The words of the form in each language (OpenViCloud/titan-cloud-console:portal/src/i18n/en.ts,
 // OpenViCloud/titan-cloud-console:portal/src/i18n/vi.ts: vms.create, vmCreate.title, namePlaceholder, cluster, network, template,
-// size, changeLocation, consolePassword, stopTimeout, userData, submit, consolePasswordLength, stopTimeoutRange, userDataTooLarge, access,
+// size, changeLocation, consolePassword, stopTimeout, userData, submit, stopTimeoutRange, userDataTooLarge, access,
 // accessHint, advanced). Stop timeout and user data sit under Advanced, closed until opened (titan-ops features/vm/design.md#vm-create-form).
 type FormWords = {
   lang: 'en' | 'vi'
@@ -29,7 +29,6 @@ type FormWords = {
   stopTimeout: string
   userData: string
   submit: string
-  passwordLength: string
   stopTimeoutRange: string
   userDataTooLarge32770: string
   access: string
@@ -52,11 +51,10 @@ const FORM: Record<'en' | 'vi', FormWords> = {
     stopTimeout: 'Stop timeout (seconds)',
     userData: 'Cloud-init user data',
     submit: 'Create VM',
-    passwordLength: 'The console password must be 12 to 72 characters.',
     stopTimeoutRange: 'The stop timeout must be a whole number of seconds from 30 to 1800.',
     userDataTooLarge32770: 'Cloud-init user data is 32770 bytes; the limit is 32768.',
     access: 'Access (optional)',
-    accessHint: 'Without an SSH key, log in on the Console tab as ubuntu with the console password, which can’t be shown again, or add a key later on the VM page.',
+    accessHint: 'Without an SSH key, use the Console tab, which opens a shell on the running VM, or add a key later on the VM page.',
     advanced: 'Advanced',
   },
   vi: {
@@ -73,11 +71,10 @@ const FORM: Record<'en' | 'vi', FormWords> = {
     stopTimeout: 'Thời gian dừng (giây)',
     userData: 'Cloud-init user data',
     submit: 'Tạo VM',
-    passwordLength: 'Mật khẩu console phải từ 12 đến 72 ký tự.',
     stopTimeoutRange: 'Thời gian dừng phải là số giây nguyên, từ 30 đến 1800.',
     userDataTooLarge32770: 'Cloud-init user data dài 32770 byte, vượt giới hạn 32768.',
     access: 'Truy cập (không bắt buộc)',
-    accessHint: 'Không có SSH key thì đăng nhập user ubuntu ở tab Console bằng mật khẩu console (không xem lại được), hoặc thêm key sau ở trang VM.',
+    accessHint: 'Không có SSH key thì dùng tab Console, nơi mở shell trên VM đang chạy, hoặc thêm key sau ở trang VM.',
     advanced: 'Nâng cao',
   },
 }
@@ -144,16 +141,6 @@ async function holdCreates(page: Page): Promise<{ posted: string[], release: () 
   }
   await page.route(isCreate, handler)
   return { posted, release: () => page.unroute(isCreate, handler) }
-}
-
-function passwordOf(length: number): string {
-  const letters = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789'
-  const bytes = randomBytes(length)
-  let password = ''
-  for (let i = 0; i < length; i++) {
-    password += letters[bytes[i] % letters.length]
-  }
-  return password
 }
 
 // A fresh OpenSSH ed25519 public key: POST /v1/tenant/ssh-keys parses the key, so random bytes would be refused.
@@ -223,15 +210,6 @@ async function deleteStrays(names: string[], known: string[]): Promise<void> {
   }
 }
 
-// Whether the cluster's serial console can attach: not on an arm64 Incus (titan-ops features/vm/design.md#vm-console,
-// VM_CONSOLE_UNAVAILABLE), but on amd64. No API names the cluster's architecture. On dev the runner pod's node and the
-// Incus host are two VMs of one machine of the same architecture (OpenViCloud/titan-local-cluster:docs/topology.md);
-// the release environment's cluster is amd64 (plan.md:158, CSL-03). The same rule as vm/vm.spec.ts serialConsoleAttaches.
-function serialConsoleAttaches(): boolean {
-  const onDev = new URL(API).hostname.endsWith('.localhost')
-  return !onDev || process.arch === 'x64'
-}
-
 async function until(seen: () => boolean, ms: number): Promise<boolean> {
   const end = Date.now() + ms
   while (Date.now() < end) {
@@ -239,19 +217,6 @@ async function until(seen: () => boolean, ms: number): Promise<boolean> {
       return true
     }
     await sleep(500)
-  }
-  return seen()
-}
-
-// Up to every 30 s until `seen`, the session closes, or the deadline: `send` once per round, then wait out the round.
-async function everyThirtySeconds(send: () => Promise<void>, seen: () => boolean, closed: () => boolean, deadline: number): Promise<boolean> {
-  while (Date.now() < deadline && !closed()) {
-    const round = Date.now()
-    await send()
-    const left = Math.min(round + 30_000, deadline) - Date.now()
-    if (await until(() => seen() || closed(), Math.max(left, 0))) {
-      return seen()
-    }
   }
   return seen()
 }
@@ -340,7 +305,8 @@ test.describe.serial('portal-ui vm form: stop timeout and sections', () => {
         const access = dialog.getByRole('group', { name: words.access })
         await expect(access).toBeVisible()
         await expect(access.getByText(words.accessHint, { exact: true })).toBeVisible()
-        await expect(access.getByLabel(words.consolePassword, { exact: true })).toBeVisible()
+        await expect(dialog.locator('input[type=password]'), `${at}: no password field`).toHaveCount(0)
+        await expect(dialog.getByText(words.consolePassword), `${at}: no console password label`).toHaveCount(0)
         const size = await dialog.getByRole('radiogroup', { name: words.size, exact: true }).boundingBox()
         const group = await access.boundingBox()
         expect(size !== null && group !== null && size.y < group.y, `${at}: Size above Access`).toBe(true)
@@ -494,7 +460,6 @@ test.describe.serial('portal-ui vm: console password, stop timeout panel and Con
   test.describe.configure({ timeout: 20 * 60_000 })
 
   let vmId = ''
-  let consolePassword = ''
   // What UI-35 pasted into the user data field and what its POST body carried (undefined: no such field), read by UI-39.
   let userDataPasted = ''
   let userDataPosted: unknown = undefined
@@ -524,37 +489,23 @@ test.describe.serial('portal-ui vm: console password, stop timeout panel and Con
     ])
   })
 
-  // titan-ops features/vm/design.md#vm-portal (VmCreateModal: Console password type=password, under 12 or over 72 ⇒ the message,
-  // nothing sent; Stop timeout equal to 120 is not sent) · titan-ops features/vm/design.md#console-password ·
-  // titan-ops features/vm/design.md#vm-stop-timeout · OpenViCloud/titan-cloud-console:portal/src/components/VmCreateModal.tsx
-  // (validate: consolePasswordLength before the stop timeout and the choices; handleSubmit: consolePassword when not empty,
-  // stopTimeoutSeconds when it differs from STOP_TIMEOUT_DEFAULT) · OpenViCloud/titan-cloud-console:portal/src/i18n/en.ts,
-  // OpenViCloud/titan-cloud-console:portal/src/i18n/vi.ts (vmCreate.consolePassword, vmCreate.consolePasswordLength)
-  test('UI-35 a console password of 11 characters is refused with no create; 16 characters with Stop timeout 300 is sent as typed and the VM runs; the message again in Vietnamese', async () => {
+  // titan-ops features/vm/design.md#vm-create-form (Access (optional): no console password field, a hint to the Console tab) ·
+  // titan-ops features/vm/design.md#vm-stop-timeout · titan-ops features/vm/design.md#console-password (the field left the form; the API
+  // still accepts and ignores consolePassword) · OpenViCloud/titan-cloud-console:portal/src/components/VmCreateModal.tsx (handleSubmit:
+  // stopTimeoutSeconds when it differs from STOP_TIMEOUT_DEFAULT; no consolePassword in the body) ·
+  // OpenViCloud/titan-cloud-console:portal/src/i18n/en.ts, OpenViCloud/titan-cloud-console:portal/src/i18n/vi.ts (vmCreate.accessHint)
+  test('UI-35 the Access group has no password field and hints the Console tab; Stop timeout 300 is sent with no consolePassword and the VM runs; the hint again in Vietnamese', async () => {
     const choices = await choicesOf()
     const page = await pageOf('tenant')
 
-    const held = await holdCreates(page)
-    try {
-      const dialog = await openFilledForm(page, FORM.en, namePw, choices)
-      const password = dialog.locator('#console-password')
-      // The console password sits under Access (optional), open from the start.
-      await expect(dialog.getByRole('group', { name: FORM.en.access }).getByLabel(FORM.en.consolePassword, { exact: true })).toHaveAttribute('type', 'password')
-      await password.fill(passwordOf(11))
-      await dialog.getByRole('button', { name: FORM.en.submit, exact: true }).click()
-      await expect(dialog.getByText(FORM.en.passwordLength, { exact: true })).toBeVisible()
-      await page.waitForTimeout(500)
-      expect(held.posted, '11 characters: no POST /v1/tenant/vms').toEqual([])
-      await page.screenshot({ path: `${RESULTS}/UI-35-en-password-11.png` })
-      log(`UI-35 en 11 characters: "${FORM.en.passwordLength}", no POST`)
-    } finally {
-      await held.release()
-    }
+    const dialog = await openFilledForm(page, FORM.en, namePw, choices)
+    const access = dialog.getByRole('group', { name: FORM.en.access })
+    await expect(access.getByText(FORM.en.accessHint, { exact: true })).toBeVisible()
+    await expect(dialog.locator('input[type=password]'), 'no password field').toHaveCount(0)
+    await expect(dialog.getByText(FORM.en.consolePassword), 'no console password label').toHaveCount(0)
+    await page.screenshot({ path: `${RESULTS}/UI-35-en-access.png` })
+    log(`UI-35 en: Access has no password field, hint "${FORM.en.accessHint}"`)
 
-    // The same open form: 16 characters and a stop timeout of 300, sent for real.
-    const dialog = page.getByRole('dialog')
-    consolePassword = passwordOf(16)
-    await dialog.locator('#console-password').fill(consolePassword)
     await openAdvanced(dialog, FORM.en)
     await dialog.getByLabel(FORM.en.stopTimeout, { exact: true }).fill('300')
     userDataPasted = `#cloud-config\n# rg-${RUN} ✓ tiếng Việt\n`
@@ -567,11 +518,11 @@ test.describe.serial('portal-ui vm: console password, stop timeout panel and Con
     vmId = (await response.json()).vmId as string
     const body = response.request().postDataJSON()
     userDataPosted = body.userData
-    expect(body.consolePassword === consolePassword, 'the body carries the console password as typed').toBe(true)
+    expect('consolePassword' in body, 'the body has no consolePassword').toBe(false)
     expect(body.stopTimeoutSeconds).toBe(300)
     expect(body.name).toBe(namePw)
     await expect(dialog).toHaveCount(0)
-    log(`UI-35 ${namePw} ${vmId}: POST 202, consolePassword of ${String(body.consolePassword).length} characters as typed, stopTimeoutSeconds ${body.stopTimeoutSeconds}`)
+    log(`UI-35 ${namePw} ${vmId}: POST 202, no consolePassword, stopTimeoutSeconds ${body.stopTimeoutSeconds}`)
 
     const vm = await waitVm('UI-35 vm runs', vmId, runs)
     expect(vm.stopTimeoutSeconds).toBe(300)
@@ -582,15 +533,13 @@ test.describe.serial('portal-ui vm: console password, stop timeout panel and Con
     const heldVi = await holdCreates(page)
     try {
       const dialogVi = await openFilledForm(page, FORM.vi, namePw, choices)
-      await expect(dialogVi.getByRole('group', { name: FORM.vi.access }).getByLabel(FORM.vi.consolePassword, { exact: true })).toHaveAttribute('type', 'password')
-      await dialogVi.locator('#console-password').fill(passwordOf(11))
-      await dialogVi.getByRole('button', { name: FORM.vi.submit, exact: true }).click()
-      await expect(dialogVi.getByText(FORM.vi.passwordLength, { exact: true })).toBeVisible()
-      await page.waitForTimeout(500)
-      expect(heldVi.posted, 'vi 11 characters: no POST /v1/tenant/vms').toEqual([])
-      await page.screenshot({ path: `${RESULTS}/UI-35-vi-password-11.png` })
-      log(`UI-35 vi 11 characters: "${FORM.vi.passwordLength}", no POST`)
+      await expect(dialogVi.getByRole('group', { name: FORM.vi.access }).getByText(FORM.vi.accessHint, { exact: true })).toBeVisible()
+      await expect(dialogVi.locator('input[type=password]'), 'vi: no password field').toHaveCount(0)
+      await expect(dialogVi.getByText(FORM.vi.consolePassword), 'vi: no console password label').toHaveCount(0)
+      await page.screenshot({ path: `${RESULTS}/UI-35-vi-access.png` })
+      log(`UI-35 vi: Access has no password field, hint "${FORM.vi.accessHint}"`)
       await page.keyboard.press('Escape')
+      expect(heldVi.posted, 'vi sends no create').toEqual([])
     } finally {
       await heldVi.release()
     }
@@ -708,22 +657,20 @@ test.describe.serial('portal-ui vm: console password, stop timeout panel and Con
     log('UI-38 600: PATCH {stopTimeoutSeconds: 600} 204, toast, 600 s (10 min) before and after a reload')
   })
 
-  // titan-ops features/vm/design.md#console-tab (the panel loads only when the tab opens; not connected: the login sentence and
-  // Connect; Disconnect ⇒ "the session ended", Reconnect) · titan-ops features/vm/design.md#vm-console ·
-  // titan-ops features/vm/design.md#console-password (the password works once cloud-init's last stage ran) ·
+  // titan-ops features/vm/design.md#console-tab (the panel loads only when the tab opens; not connected: the shell sentence and
+  // Connect; Disconnect ⇒ "the session ended", Reconnect) · titan-ops features/vm/design.md#vm-console (a shell as ubuntu through the
+  // guest agent, no password; a guest that is not ready closes 4422 VM_AGENT_NOT_READY) ·
   // OpenViCloud/titan-cloud-console:portal/src/pages/VmDetailPage.tsx (VmConsolePanel through lazy(import())) ·
   // OpenViCloud/titan-cloud-console:portal/src/components/vm/VmConsolePanel.tsx (VmConsolePanel: connect, disconnect; after
   // Disconnect the message is `ended` whatever the close code) · OpenViCloud/titan-cloud-console:portal/src/lib/consoleSession.ts
-  // (closeMessage: VM_CONSOLE_UNAVAILABLE ⇒ unavailable) · OpenViCloud/titan-cloud-console:portal/src/i18n/en.ts,
-  // OpenViCloud/titan-cloud-console:portal/src/i18n/vi.ts (vmDetail.tabConsole, vmConsole.title, loginHint, connect, disconnect,
-  // ended, reconnect, unavailable). The terminal is read in the page (xterm's rows); the bytes the console sends are read
-  // from the page's websocket frames, which only decide when to type.
-  test('UI-36 the Console tab loads its panel only when opened, logs in as ubuntu with the console password, and Disconnect ends the session, in English then Vietnamese', async () => {
+  // (closeMessage: VM_AGENT_NOT_READY ⇒ agentNotReady) · OpenViCloud/titan-cloud-console:portal/src/i18n/en.ts,
+  // OpenViCloud/titan-cloud-console:portal/src/i18n/vi.ts (vmConsole.shellHint, connect, disconnect, ended, reconnect,
+  // agentNotReady). The terminal is read in the page (xterm's rows); the bytes the console sends are read from the page's
+  // websocket frames, which only decide when to type.
+  test('UI-36 the Console tab loads its panel only when opened and opens a shell as ubuntu with no password; Disconnect ends the session, in English then Vietnamese', async () => {
     test.skip(vmId === '', 'UI-35 made no VM')
     test.setTimeout(20 * 60_000)
     await waitVm('UI-36 vm runs', vmId, runs)
-    const attaches = serialConsoleAttaches()
-    log(`UI-36 serial console attaches on this cluster: ${attaches}`)
     const page = await pageOf('tenant')
     await page.goto(PORTAL + '/', { waitUntil: 'networkidle' })
     await page.evaluate(() => localStorage.setItem('ovc-lang', 'en'))
@@ -746,6 +693,56 @@ test.describe.serial('portal-ui vm: console password, stop timeout panel and Con
       ws.on('close', () => { socketClosed = true })
     })
 
+    const WORDS = {
+      en: { connect: 'Connect', reconnect: 'Reconnect', disconnect: 'Disconnect', hint: 'Opens a shell as the user ubuntu, who can use sudo, through the guest agent in the VM. No password is asked.', notReady: 'The VM is still starting, or its guest agent is not running. Try again in a minute.', ended: 'The session ended.' },
+      vi: { connect: 'Kết nối', reconnect: 'Kết nối lại', disconnect: 'Ngắt kết nối', hint: 'Mở shell của user ubuntu (dùng được sudo) qua guest agent trong VM. Không hỏi mật khẩu.', notReady: 'VM còn đang khởi động, hoặc guest agent trong VM không chạy. Hãy thử lại sau một phút.', ended: 'Phiên đã kết thúc.' },
+    }
+
+    // Connect, and Reconnect every 15 s while the guest agent is not ready, until a shell prompt shows (10 minutes at most).
+    async function shellOf(lang: 'en' | 'vi'): Promise<void> {
+      const w = WORDS[lang]
+      const panel = page.getByRole('region', { name: 'Console', exact: true })
+      const terminal = panel.locator('.xterm-rows')
+      const started = Date.now()
+      const deadline = started + 10 * 60_000
+      let refused = 0
+      let first = true
+      for (;;) {
+        received = ''
+        socketClosed = false
+        await panel.getByRole('button', { name: first ? w.connect : w.reconnect, exact: true }).click()
+        first = false
+        const opened = await until(() => received.includes('ubuntu@') || socketClosed || false, 30_000)
+        if (received.includes('ubuntu@')) {
+          break
+        }
+        if (opened && socketClosed) {
+          refused += 1
+          await expect(panel.getByRole('status')).toHaveText(w.notReady, { timeout: 15_000 })
+          log(`UI-36 ${lang} console ${refused}: "${w.notReady}"`)
+          if (Date.now() > deadline) {
+            break
+          }
+          await sleep(15_000)
+          continue
+        }
+        // Connected but no prompt yet: Enter makes the shell print one.
+        await panel.locator('.xterm-screen').click()
+        await page.keyboard.press('Enter')
+        if (await until(() => received.includes('ubuntu@'), 20_000)) {
+          break
+        }
+        if (Date.now() > deadline) {
+          break
+        }
+      }
+      log(`UI-36 ${lang} prompt ubuntu@ after ${Math.round((Date.now() - started) / 1000)} s and ${refused} refused console(s)`)
+      expect(received.includes('ubuntu@'), 'the ubuntu@ prompt within 10 minutes').toBe(true)
+      expect(received.includes('login:'), 'no login: prompt').toBe(false)
+      expect(received.toLowerCase().includes('password'), 'no password is asked').toBe(false)
+      await expect(terminal).toContainText('ubuntu@')
+    }
+
     await page.goto(PORTAL + `/vms/${vmId}`, { waitUntil: 'networkidle' })
     await expect(page.getByRole('heading', { name: namePw })).toBeVisible()
     expect(chunks, 'no request for the VmConsolePanel chunk before the tab opens').toEqual([])
@@ -753,85 +750,41 @@ test.describe.serial('portal-ui vm: console password, stop timeout panel and Con
     await page.getByRole('tab', { name: 'Console', exact: true }).click()
     await expect.poll(() => chunks.length, { message: 'opening the tab asks for the VmConsolePanel chunk' }).toBeGreaterThan(0)
     log(`UI-36 chunk on opening the tab: ${chunks.join(', ')}`)
-    let panel = page.getByRole('region', { name: 'Serial console', exact: true })
-    await expect(panel.getByText('Log in as ubuntu with the console password set when the VM was created. A VM created without a console password does not accept a password login here.', { exact: true })).toBeVisible()
-    await expect(panel.getByRole('button', { name: 'Connect', exact: true })).toBeVisible()
+    let panel = page.getByRole('region', { name: 'Console', exact: true })
+    await expect(panel.getByText(WORDS.en.hint, { exact: true })).toBeVisible()
+    await expect(panel.getByRole('button', { name: WORDS.en.connect, exact: true })).toBeVisible()
     await page.screenshot({ path: `${RESULTS}/UI-36-en-not-connected.png` })
 
-    await panel.getByRole('button', { name: 'Connect', exact: true }).click()
-    if (!attaches) {
-      await expect(panel.getByRole('status')).toHaveText('The console of this VM is not available right now.', { timeout: 30_000 })
-      await expect(panel.getByRole('button', { name: 'Reconnect', exact: true })).toBeVisible()
-      await page.screenshot({ path: `${RESULTS}/UI-36-en-unavailable.png` })
-      log('UI-36 en arm64: unavailable, login skipped')
-    } else {
-      await expect(panel.getByRole('button', { name: 'Disconnect', exact: true })).toBeVisible({ timeout: 30_000 })
-      const terminal = panel.locator('.xterm-rows')
-      await panel.locator('.xterm-screen').click() // xterm's screen layer takes the pointer above .xterm-rows
-      const started = Date.now()
-      const deadline = started + 10 * 60_000
-      const sawLogin = await everyThirtySeconds(async () => { await page.keyboard.press('Enter') },
-        () => received.includes('login:'), () => socketClosed, deadline)
-      log(`UI-36 login: ${sawLogin} after ${Math.round((Date.now() - started) / 1000)} s; socket closed ${socketClosed}`)
-      expect(socketClosed, 'the session is still open').toBe(false)
-      expect(sawLogin, 'login: within 10 minutes').toBe(true)
-      await expect(terminal).toContainText('login:')
-      await page.screenshot({ path: `${RESULTS}/UI-36-en-login.png` })
+    await shellOf('en')
+    await page.screenshot({ path: `${RESULTS}/UI-36-en-prompt.png` })
+    const mark = received.length
+    await page.keyboard.type('echo WHO=$(id -un) SUDO=$(sudo -n id -u)')
+    await page.keyboard.press('Enter')
+    const answered = await until(() => /WHO=ubuntu SUDO=0/.test(received.slice(mark)), 30_000)
+    expect(answered, 'WHO=ubuntu SUDO=0').toBe(true)
+    log('UI-36 en: WHO=ubuntu SUDO=0')
+    await page.screenshot({ path: `${RESULTS}/UI-36-en-whoami.png` })
 
-      let mark = 0
-      const loggedIn = await everyThirtySeconds(async () => {
-        mark = received.length
-        await page.keyboard.type('ubuntu')
-        await page.keyboard.press('Enter')
-        // The password is typed only at its prompt: typed anywhere else the terminal would echo it.
-        if (await until(() => received.slice(mark).includes('assword:'), 15_000)) {
-          await page.keyboard.type(consolePassword)
-          await page.keyboard.press('Enter')
-        }
-      }, () => received.slice(mark).includes('ubuntu@'), () => socketClosed, deadline)
-      log(`UI-36 prompt ubuntu@: ${loggedIn} after ${Math.round((Date.now() - started) / 1000)} s; socket closed ${socketClosed}`)
-      expect(socketClosed, 'the session is still open').toBe(false)
-      expect(loggedIn, 'the ubuntu@ prompt within 10 minutes').toBe(true)
-      await expect(terminal).toContainText('ubuntu@')
-      await page.screenshot({ path: `${RESULTS}/UI-36-en-prompt.png` })
-
-      await panel.getByRole('button', { name: 'Disconnect', exact: true }).click()
-      await expect(panel.getByRole('status')).toHaveText('The session ended.')
-      await expect(panel.getByRole('button', { name: 'Reconnect', exact: true })).toBeVisible()
-      await page.screenshot({ path: `${RESULTS}/UI-36-en-ended.png` })
-      log('UI-36 en: Disconnect ⇒ The session ended., Reconnect')
-    }
+    await panel.getByRole('button', { name: WORDS.en.disconnect, exact: true }).click()
+    await expect(panel.getByRole('status')).toHaveText(WORDS.en.ended)
+    await expect(panel.getByRole('button', { name: WORDS.en.reconnect, exact: true })).toBeVisible()
+    await page.screenshot({ path: `${RESULTS}/UI-36-en-ended.png` })
+    log('UI-36 en: Disconnect ⇒ The session ended., Reconnect')
 
     await useLanguage(page, `/vms/${vmId}`, 'vi')
     await page.getByRole('tab', { name: 'Console', exact: true }).click()
-    panel = page.getByRole('region', { name: 'Console serial', exact: true })
-    await expect(panel.getByText('Đăng nhập bằng user ubuntu và mật khẩu console đặt lúc tạo VM. VM tạo không có mật khẩu console thì không đăng nhập bằng mật khẩu ở đây được.', { exact: true })).toBeVisible()
-    await expect(panel.getByRole('button', { name: 'Kết nối', exact: true })).toBeVisible()
+    panel = page.getByRole('region', { name: 'Console', exact: true })
+    await expect(panel.getByText(WORDS.vi.hint, { exact: true })).toBeVisible()
+    await expect(panel.getByRole('button', { name: WORDS.vi.connect, exact: true })).toBeVisible()
     await page.screenshot({ path: `${RESULTS}/UI-36-vi-not-connected.png` })
-    if (attaches) {
-      // Whether Incus lets the console go within a few seconds of a close is not measured (CSL-04): a busy console would
-      // close 4422 VM_CONSOLE_BUSY, so the second session waits a little longer.
-      await sleep(10_000)
-    }
-    await panel.getByRole('button', { name: 'Kết nối', exact: true }).click()
-    if (!attaches) {
-      await expect(panel.getByRole('status')).toHaveText('Console của VM này hiện không dùng được.', { timeout: 30_000 })
-      await expect(panel.getByRole('button', { name: 'Kết nối lại', exact: true })).toBeVisible()
-      await page.screenshot({ path: `${RESULTS}/UI-36-vi-unavailable.png` })
-      log('UI-36 vi arm64: unavailable')
-    } else {
-      await expect(panel.getByRole('button', { name: 'Ngắt kết nối', exact: true })).toBeVisible({ timeout: 30_000 })
-      // The session relays bytes before it is ended: Enter at the shell answers with a prompt.
-      const mark = received.length
-      await panel.locator('.xterm-screen').click()
-      await page.keyboard.press('Enter')
-      expect(await until(() => received.length > mark || socketClosed, 30_000) && !socketClosed, 'the second session answers').toBe(true)
-      await panel.getByRole('button', { name: 'Ngắt kết nối', exact: true }).click()
-      await expect(panel.getByRole('status')).toHaveText('Phiên đã kết thúc.')
-      await expect(panel.getByRole('button', { name: 'Kết nối lại', exact: true })).toBeVisible()
-      await page.screenshot({ path: `${RESULTS}/UI-36-vi-ended.png` })
-      log('UI-36 vi: Ngắt kết nối ⇒ Phiên đã kết thúc., Kết nối lại')
-    }
+    await sleep(5_000)
+    await shellOf('vi')
+    await page.screenshot({ path: `${RESULTS}/UI-36-vi-prompt.png` })
+    await panel.getByRole('button', { name: WORDS.vi.disconnect, exact: true }).click()
+    await expect(panel.getByRole('status')).toHaveText(WORDS.vi.ended)
+    await expect(panel.getByRole('button', { name: WORDS.vi.reconnect, exact: true })).toBeVisible()
+    await page.screenshot({ path: `${RESULTS}/UI-36-vi-ended.png` })
+    log('UI-36 vi: Ngắt kết nối ⇒ Phiên đã kết thúc., Kết nối lại')
     // Leaving the tab unmounts the panel, which closes any session still open.
     await page.goto(PORTAL + '/', { waitUntil: 'networkidle' })
   })

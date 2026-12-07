@@ -72,6 +72,50 @@ test.describe.serial('portal-ui pages', () => {
     log('UI-13 search → VM page')
   })
 
+  // titan-ops features/vm/design.md#vm-page · titan-ops features/vm/user-stories.md#us-vm-connect ·
+  // OpenViCloud/titan-cloud-console:portal/src/components/vm/VmConnectPanel.tsx (VmConnectPanel: a section named vmConnect.title; the CLI
+  // row `openvicloud vm ssh <name>` with a Copy button named vmConnect.copyCli; the IPv6 row `ssh ubuntu@<address>` or, on a
+  // network without a public /64, vmDetail.notEnabled with no Copy button) · OpenViCloud/titan-cloud-console:portal/src/i18n/en.ts,
+  // OpenViCloud/titan-cloud-console:portal/src/i18n/vi.ts (vmConnect). The run network has no public IPv6 (UI-16 measures the IPv6 row).
+  test('UI-52 the Connect panel of the VM page shows the CLI command, copies it, and says Not enabled for public IPv6, in English then Vietnamese', async () => {
+    const vm = await get('tenant', `/v1/tenant/vms/${vmId}`)
+    const page = await pageOf('tenant')
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: PORTAL })
+    const words = {
+      en: { title: 'Connect', cli: 'OpenViCloud CLI', ipv6: 'SSH over public IPv6', none: 'Not enabled', copyCli: 'Copy the CLI command', copied: 'Command copied', failed: 'Could not copy. Select the command and copy it yourself.' },
+      vi: { title: 'Kết nối', cli: 'OpenViCloud CLI', ipv6: 'SSH qua IPv6 công khai', none: 'Chưa bật', copyCli: 'Sao chép câu lệnh CLI', copied: 'Đã sao chép câu lệnh', failed: 'Không sao chép được. Hãy chọn câu lệnh và tự sao chép.' },
+    }
+    for (const lang of ['en', 'vi'] as const) {
+      const w = words[lang]
+      await page.goto(PORTAL + `/vms/${vmId}`, { waitUntil: 'networkidle' })
+      await page.evaluate((l) => localStorage.setItem('ovc-lang', l), lang)
+      await page.reload({ waitUntil: 'networkidle' })
+      const panel = page.getByRole('region', { name: w.title, exact: true })
+      await expect(panel.getByText(w.cli, { exact: true })).toBeVisible()
+      await expect(panel.getByText(`openvicloud vm ssh ${vmName}`, { exact: true })).toBeVisible()
+      await expect(panel.getByText(w.ipv6, { exact: true })).toBeVisible()
+      if (typeof vm.publicIpv6Address === 'string') {
+        throw new Error(`UI-52 expects the run network without a public IPv6 address, the VM has ${vm.publicIpv6Address}`)
+      }
+      await expect(panel.getByText(w.none, { exact: true })).toBeVisible()
+      await expect(panel.getByRole('button'), 'only the CLI row has a button').toHaveCount(1)
+      await panel.getByRole('button', { name: w.copyCli, exact: true }).click()
+      const toasts = page.locator('[data-sonner-toast]')
+      const result = await Promise.race([
+        toasts.filter({ hasText: w.copied }).first().waitFor({ timeout: 10_000 }).then(() => 'copied'),
+        toasts.filter({ hasText: w.failed }).first().waitFor({ timeout: 10_000 }).then(() => 'failed'),
+      ])
+      if (result === 'copied') {
+        const clip = await page.evaluate(() => navigator.clipboard.readText())
+        expect(clip, 'the clipboard holds the CLI command').toBe(`openvicloud vm ssh ${vmName}`)
+      }
+      await page.screenshot({ path: `${RESULTS}/UI-52-${lang}-connect.png` })
+      log(`UI-52 ${lang}: CLI row "openvicloud vm ssh ${vmName}", IPv6 row "${w.none}", copy ⇒ ${result}`)
+      expect(result, 'Copy shows "Command copied" and the clipboard holds the command').toBe('copied')
+    }
+    await page.evaluate(() => localStorage.removeItem('ovc-lang'))
+  })
+
   // titan-ops features/cloud-console/design.md#quota-card · OpenViCloud/titan-cloud-console:portal/src/lib/quota.ts (vmOccupiesQuota,
   // networkOccupiesQuota, volumeOccupiesQuota: every status but Deleting, Deleted, NotFound and Failed, so Attaching and
   // Detaching count; a VM or volume with restoredFromBackup never counts, titan-ops features/backup/design.md#restore-as-new-resource)

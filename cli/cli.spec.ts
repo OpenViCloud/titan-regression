@@ -688,7 +688,7 @@ test.describe.serial('cli lifecycle', () => {
 
   // titan-ops features/cli/design.md#vm-lifecycle · OpenViCloud/titan-cli:command/vm/lifecycle.go (readConsolePassword:
   // stdin less one line end, empty refused before any request; newCreate registers no flag that takes the password
-  // on the command line). Runs after CLI-15 deleted CLI-13's VM: one VM of this describe at a time.
+  // on the command line; the flag's help starts with "deprecated"). Runs after CLI-15 deleted CLI-13's VM: one VM of this describe at a time.
   test('CLI-20 `vm create --console-password-stdin` reads the password from stdin only and never prints it', async () => {
     test.setTimeout(25 * 60_000)
     const { clusterId, templateId } = await envOf()
@@ -733,6 +733,13 @@ test.describe.serial('cli lifecycle', () => {
 
       const after = await get('tenant', '/v1/tenant/vms') as Array<{ id: string, name: string }>
       expect(after.filter((v) => v.name === VM5_NAME).map((v) => v.id)).toEqual([])
+
+      // The portal's console asks for no password: the flag stays accepted and its help says it is deprecated.
+      const help = await runCli(['vm', 'create', '--help'])
+      const flagLine = help.stdout.split('\n').find((line) => line.includes('--console-password-stdin')) ?? ''
+      log(`CLI-20 help exit=${help.code} line="${flagLine.trim().slice(0, 120)}"`)
+      expect(help.code).toBe(0)
+      expect(flagLine.replace(/^\s*--console-password-stdin\s+/, '')).toMatch(/^deprecated/)
     } finally {
       fs.rmSync(CONSOLE_PASSWORD_DIR, { recursive: true, force: true })
       if (consoleVmId !== '') {
