@@ -13,7 +13,7 @@ import { chooseLocation, chooseTemplateAndSize } from './vm-form'
 
 // The words of the form in each language (OpenViCloud/titan-cloud-console:portal/src/i18n/en.ts,
 // OpenViCloud/titan-cloud-console:portal/src/i18n/vi.ts: vms.create, vmCreate.title, namePlaceholder, cluster, network, template,
-// size, changeLocation, consolePassword, stopTimeout, userData, submit, consolePasswordLength, stopTimeoutRange, userDataTooLarge, access,
+// size, changeLocation, consolePassword, stopTimeout, userData, submit, stopTimeoutRange, userDataTooLarge, access,
 // accessHint, advanced). Stop timeout and user data sit under Advanced, closed until opened (titan-ops features/vm/design.md#vm-create-form).
 type FormWords = {
   lang: 'en' | 'vi'
