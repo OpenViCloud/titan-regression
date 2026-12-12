@@ -7,7 +7,7 @@ import { meterTickMs } from './meter'
 import { RUN, createVm, deleteVmAndWait, envOf, runNetwork, runs, waitVm, waitVolume } from './fixtures'
 import { callWithToken } from './token'
 
-// Cases BIL-01..13, BIL-15, BIL-17, BIL-19..25 of plan.md (BIL-24: its invoice part; BIL-25: the roll, its bucket count is the agent's SQL). Money moves only on admin-test's tenant, through
+// Cases BIL-01..13, BIL-15, BIL-17, BIL-19..25, BIL-27 of plan.md (BIL-24: its invoice part; BIL-25: the roll, its bucket count is the agent's SQL). Money moves only on admin-test's tenant, through
 // invoices seed-invoices.sql made before this job (the agent runs it); BIL-14 is check-wallets.sql, run after.
 // Usage (BIL-01..03, BIL-19) is metered on the lane's tenant (beta-user-2 in lane b): metering moves no money; the
 // lane's tenant only reads invoices (BIL-17) and is refused on admin-test's (BIL-20).
@@ -455,6 +455,43 @@ test.describe.serial('billing', () => {
       expect(lines[0].resourceName).toBe(vm.vmName)
       expect(lines[0].amount).toBe(roundHalfAwayFromZero(vm.totalCost))
     }
+    expect(Math.abs(invoice.total - summary.totalCost)).toBeLessThanOrEqual(0.5 * invoice.items.length)
+  })
+
+  // Read only, as BIL-17: the previous UTC month's invoice that control-plane-invoice-generation issued, against its summary's perFunction.
+  // FN-05 AC-3 · titan-ops features/billing/invoice/design.md#invoice-generation · titan-ops architecture/money-and-wallet.md#round-once ·
+  // OpenViCloud/titan-control-plane:Titan.Application/Commands/Billing/Invoice/GenerateInvoicesForPeriodCommandHandler.cs (HandleAsync: one item per
+  // (ResourceType, ResourceId), named from the first usage record, amount UsageRecord.TotalVnd of the group: rounded once) ·
+  // OpenViCloud/titan-control-plane:Titan.Application/Queries/Billing/UsageRecord/GetTenantBillingSummaryQueryHandler.cs (HandleAsync: perFunction
+  // groups the FUNCTION records by ResourceId, Name = the first record's ResourceName, TotalCost = raw Σ) ·
+  // OpenViCloud/titan-local-cluster:base/control-plane/invoice-generation-cronjob.yaml
+  test('BIL-27 the previous month invoice has one FUNCTION item per perFunction line of the summary, same id and name, amount rounded once', async () => {
+    const now = new Date()
+    test.skip(now.getUTCDate() === 1 && now.getUTCHours() * 60 + now.getUTCMinutes() < 2 * 60 + 5,
+      'before 02:05 UTC on the 1st: the monthly invoice run may not have finished')
+    const period = previousUtcMonth(now)
+    const summary = await get('tenant', `/v1/tenant/billing/summary?month=${period.query}`)
+    const perFunction = summary.perFunction as Array<{ resourceId: string, name: string, totalCost: number }>
+    log(`BIL-27 summary ${period.query}: totalCost=${summary.totalCost} perFunction=${JSON.stringify(perFunction)}`)
+    test.skip(perFunction.length === 0, `the lane tenant ran no function in ${period.query}: no FUNCTION item to read`)
+
+    const all = await get('tenant', '/v1/tenant/billing/invoices') as Invoice[]
+    const ofPeriod = all.filter((i) => i.periodYear === period.year && i.periodMonth === period.month)
+    expect(ofPeriod.length, `invoices of ${period.query}`).toBe(1)
+    const invoice = await get('tenant', `/v1/tenant/billing/invoices/${ofPeriod[0].id}`) as Invoice & {
+      items: Array<{ resourceType: string, resourceId: string, resourceName: string, amount: number, currency: string }>
+    }
+    const functionItems = invoice.items.filter((i) => i.resourceType === 'FUNCTION')
+    log(`BIL-27 invoice ${invoice.id} total=${invoice.total} items=${invoice.items.length} FUNCTION items=${JSON.stringify(functionItems)}`)
+    expect(functionItems.length, 'one FUNCTION item per perFunction line').toBe(perFunction.length)
+    for (const line of perFunction) {
+      const items = functionItems.filter((i) => i.resourceId === line.resourceId)
+      expect(items.length, `FUNCTION items of ${line.resourceId}`).toBe(1)
+      expect(items[0].resourceName).toBe(line.name)
+      expect(items[0].resourceName.length).toBeLessThanOrEqual(100)
+      expect(items[0].amount).toBe(roundHalfAwayFromZero(line.totalCost))
+    }
+    expect(invoice.total).toBe(invoice.items.reduce((s, i) => s + i.amount, 0))
     expect(Math.abs(invoice.total - summary.totalCost)).toBeLessThanOrEqual(0.5 * invoice.items.length)
   })
 

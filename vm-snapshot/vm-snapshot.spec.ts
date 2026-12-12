@@ -444,12 +444,27 @@ test.describe.serial('vm-snapshot', () => {
   })
 
   // OpenViCloud/titan-control-plane:Titan.Domain/Aggregates/Vm/Vm.Guards.cs IncusCanSnapshot (a VM that is Starting, Stopping or Deleting is refused:
-  // VM_INVALID_STATUS) — titan-ops features/vm/design.md#conflict-and-delete-wins
-  test('VMS-16 a snapshot asked while the VM is Stopping, Starting or Deleting is 422 VM_INVALID_STATUS; stop, start and delete still end', async () => {
+  // VM_INVALID_STATUS) — titan-ops features/vm/design.md#conflict-and-delete-wins · titan-ops features/vm/design.md#operations-follow-incus ·
+  // OpenViCloud/titan-control-plane:Titan.Domain/Aggregates/Vm/Vm.cs (EnsureNotInTransition: Starting, Stopping, Deleting, Snapshotting and
+  // Creating refuse with VM_INVALID_STATUS) · OpenViCloud/titan-control-plane:Titan.Domain/Aggregates/Vm/Vm.Deletion.cs (a delete of a VM on
+  // the provider waits for the start or stop in flight: EnsureNotInTransition)
+  test('VMS-16 a snapshot asked while the VM is Stopping, Starting or Deleting is 422 VM_INVALID_STATUS, and a delete while Stopping or Starting too; stop, start and delete still end', async () => {
     // Room under the cap first.
     await holdCountedAt('VMS-16', Math.min((await countedOf(vmId)).length, ((await adminRow()).maxVmSnapshotsPerVm as number) - 1))
     await waitVm('VMS-16 VM runs', vmId, (v) => runs(v))
     const skipped: string[] = []
+    // A delete sent while the VM is still Stopping or Starting must be refused; read the status again right before it,
+    // since a delete that lands after the stop or start ended would delete the VM the rest of the module needs.
+    const deleteRefusedWhile = async (lap: string, status: string): Promise<void> => {
+      const now = await getVm(vmId)
+      if (now.status !== status) {
+        skipped.push(`${lap} lap delete: the VM had left ${status} before the delete (${vmShape(now)})`)
+        return
+      }
+      const reply = await call('tenant', 'DELETE', `/v1/tenant/vms/${vmId}`)
+      log(`VMS-16 ${lap} lap delete while ${status}: ${reply.status} ${reply.text.slice(0, 200)}`)
+      expectError(reply, 422, 'VM_INVALID_STATUS')
+    }
 
     const stopName = `rg-s16a-${RUN}`
     const beforeStop = (await snapshotsOf(vmId)).map((s) => s.id).sort()
@@ -459,6 +474,7 @@ test.describe.serial('vm-snapshot', () => {
     if (stopping.status === 'Stopping') {
       expectError(await call('tenant', 'POST', path(), { name: stopName }, newKey()), 422, 'VM_INVALID_STATUS')
       expect((await snapshotsOf(vmId)).map((s) => s.id).sort()).toEqual(beforeStop)
+      await deleteRefusedWhile('stop', 'Stopping')
     } else {
       skipped.push('stop lap: the stop had already ended before the snapshot could be asked')
     }
@@ -473,6 +489,7 @@ test.describe.serial('vm-snapshot', () => {
     if (starting.status === 'Starting') {
       expectError(await call('tenant', 'POST', path(), { name: startName }, newKey()), 422, 'VM_INVALID_STATUS')
       expect((await snapshotsOf(vmId)).map((s) => s.id).sort()).toEqual(beforeStart)
+      await deleteRefusedWhile('start', 'Starting')
     } else {
       skipped.push('start lap: the start had already ended before the snapshot could be asked')
     }
@@ -498,7 +515,7 @@ test.describe.serial('vm-snapshot', () => {
       log(`VMS-16 skipped ${reason}`)
       test.info().annotations.push({ type: 'skipped lap', description: reason })
     }
-    test.skip(skipped.length === 3, `every lap skipped: ${skipped.join('; ')}`)
+    test.skip(skipped.filter((reason) => !reason.includes(' lap delete:')).length === 3, `every lap skipped: ${skipped.join('; ')}`)
   })
 
   // OpenViCloud/titan-control-plane:Titan.Domain/Aggregates/Vm/Vm.Deletion.cs DeleteSucceeded (the delete's Done takes the VM's snapshots along) — the VM's

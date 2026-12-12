@@ -1,10 +1,11 @@
 import { test, expect } from '@playwright/test'
 import { closeSessions, headersOf, useBrowser } from './auth'
-import { call, expectError, expectStatus, get, log, newKey, pollUntil, sleep, startLog } from './api'
-import { activityOf, envOf, RUN } from './fixtures'
+import { bodyOf, call, expectError, expectStatus, get, log, newKey, pollUntil, sleep, startLog } from './api'
+import { activityOf, envOf, nameOf, RUN } from './fixtures'
 import { cleanUp } from './clean-up'
+import { callWithToken, newSecret } from './token'
 
-// Cases CAT-01..08, CAT-10, CAT-12, CAT-13, CAT-15 and CAT-17..20 of plan.md (CAT-09 and CAT-16 read the Incus host: Phase 4
+// Cases CAT-01..08, CAT-10, CAT-12, CAT-13, CAT-15, CAT-17..20 and CAT-23 of plan.md (CAT-09 and CAT-16 read the Incus host: Phase 4
 // of release:regression-prd; CAT-11, CAT-14, CAT-21 and CAT-22 are not covered).
 
 // The row of one template in one cluster, from GET /v1/admin/templates.
@@ -458,6 +459,62 @@ test.describe.serial('catalog', () => {
         .map((z: any) => `${r.name}@${z.clusterId}`))
       expect(syncing, 'an Available runtime back to Syncing').toEqual([])
       await sleep(3_000)
+    }
+  })
+
+  // titan-ops features/ovc-function/design.md#function-surfaces ·
+  // OpenViCloud/titan-control-plane:Titan.Application/Queries/Catalog/FunctionCluster/ListFunctionClustersQueryHandler.cs (HandleAsync:
+  // the configured function clusters as ClusterInfo(Id, Name), apart from the Incus clusters) ·
+  // OpenViCloud/titan-control-plane:Titan.Application/Queries/Catalog/FunctionRuntime/ListFunctionRuntimesQueryHandler.cs (HandleAsync:
+  // the runtimes whose TakesNewVersionsOn holds today, by name, each FunctionRuntimeQueryResult(Name, SupportEndsOn)) ·
+  // OpenViCloud/titan-control-plane:Titan.Domain/Aggregates/FunctionRuntime/FunctionRuntime.cs (TakesNewVersionsOn: listed, and
+  // SupportEndsOn null or not past) · OpenViCloud/titan-control-plane:Titan.Infrastructure/Endpoints/Catalog/ListFunctionClustersEndpoint.cs
+  // (a caller with a token, unlike GET /v1/clusters)
+  test('CAT-23 a tenant API token reads the function clusters and the runtimes that take new versions; no token is 401', async () => {
+    const secret = newSecret()
+    const created = await call('tenant', 'POST', '/v1/tenant/api-tokens', { name: nameOf('tokcat'), token: secret, expiresInDays: 30 }, newKey())
+    expectStatus(created, 201)
+    const tokenId = bodyOf(created).apiTokenId
+    try {
+      const clustersReply = await callWithToken(secret, 'GET', '/v1/function-clusters')
+      log(`CAT-23 function clusters ${clustersReply.status} ${clustersReply.text.slice(0, 300)}`)
+      expectStatus(clustersReply, 200)
+      const functionClusters = JSON.parse(clustersReply.text) as any[]
+      const incusIds = (await get('anonymous', '/v1/clusters') as any[]).map((c) => c.id)
+      for (const cluster of functionClusters) {
+        expect(Object.keys(cluster).sort(), JSON.stringify(cluster)).toEqual(['id', 'name'])
+        expect(incusIds, `function cluster ${cluster.id} is not an Incus cluster`).not.toContain(cluster.id)
+      }
+      // Runtime rows per cluster come only from configured function clusters: each of their ids is in the list.
+      const adminRuntimes = await get('admin', '/v1/admin/function-runtimes') as any[]
+      const runtimeClusterIds = [...new Set(adminRuntimes.flatMap((r) => r.clusters.map((z: any) => z.clusterId)))]
+      log(`CAT-23 Incus clusters: ${incusIds.join(' ')}; cluster ids of runtime rows: ${runtimeClusterIds.join(' ')}`)
+      for (const id of runtimeClusterIds) {
+        expect(functionClusters.map((c) => c.id), `runtime rows name function cluster ${id}`).toContain(id)
+      }
+
+      const runtimesReply = await callWithToken(secret, 'GET', '/v1/function-runtimes')
+      log(`CAT-23 function runtimes ${runtimesReply.status} ${runtimesReply.text.slice(0, 300)}`)
+      expectStatus(runtimesReply, 200)
+      const runtimes = JSON.parse(runtimesReply.text) as any[]
+      const today = new Date().toISOString().slice(0, 10)
+      const expected = adminRuntimes
+        .filter((r) => r.listed && (r.supportEndsOn === null || today <= r.supportEndsOn))
+        .map((r) => ({ name: r.name, supportEndsOn: r.supportEndsOn }))
+      expected.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+      for (const runtime of runtimes) {
+        expect(Object.keys(runtime).sort(), JSON.stringify(runtime)).toEqual(['name', 'supportEndsOn'])
+      }
+      expect(runtimes).toEqual(expected)
+
+      for (const path of ['/v1/function-clusters', '/v1/function-runtimes']) {
+        const anonymous = await call('anonymous', 'GET', path)
+        log(`CAT-23 ${path} without a token: ${anonymous.status}`)
+        expectStatus(anonymous, 401)
+      }
+    } finally {
+      const deleted = await call('tenant', 'DELETE', `/v1/tenant/api-tokens/${tokenId}`)
+      expect([204, 404], `${deleted.url} → ${deleted.text.slice(0, 200)}`).toContain(deleted.status)
     }
   })
 })
