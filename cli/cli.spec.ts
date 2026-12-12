@@ -568,7 +568,7 @@ test.describe.serial('cli lifecycle', () => {
     }
   })
 
-  // OpenViCloud/titan-cli:command/vm/lifecycle.go newCreate (resolveNetwork/createVm — client-side resolution before any POST) ·
+  // OpenViCloud/titan-cli:command/vm/lifecycle.go newCreate (createVm) and OpenViCloud/titan-cli:command/network/network.go Resolve (client-side resolution before any POST) ·
   // titan-ops features/cli/design.md#error-codes. Runs before CLI-15 renames/deletes VM2_NAME: the taken-name case
   // needs a live VM holding that name.
   test('CLI-16 create refuses an unknown network with no new VM, and a taken name with (VM_NAME_TAKEN)', async () => {
@@ -724,7 +724,7 @@ test.describe.serial('cli lifecycle', () => {
       const empty = await runWithStdinFrom([...createArgs(VM5_NAME), '--console-password-stdin'], '/dev/null')
       log(`CLI-20 empty stdin exit=${empty.code} stderr="${hide(empty.stderr)}"`)
       expect(empty.code).not.toBe(0)
-      expect(empty.stderr).toContain('no console password on stdin')
+      expect(empty.stderr).toContain('no password on stdin')
 
       const onTheLine = await runCli([...createArgs(VM5_NAME), '--console-password', password])
       log(`CLI-20 on the command line exit=${onTheLine.code} stderr="${hide(onTheLine.stderr).split('\n')[0]}"`)
