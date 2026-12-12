@@ -1172,7 +1172,7 @@ test.describe.serial('vm', () => {
     mark = again.bytes()
     again.sendBinary('kill -0 $(cat /tmp/csl04-pid) 2>&1; echo "BG=$(pgrep -c -u ubuntu -x -f \'sleep 600\') NOHUP=$(pgrep -c -u ubuntu -x -f \'sleep 601\')"\r')
     const checked = await again.until(() => again.textSince(mark).includes('No such process') && again.textSince(mark).includes('BG=0 NOHUP=1'), 60_000)
-    log(`CSL-04 after reopening ${JSON.stringify(again.textSince(mark).slice(0, 200))}`)
+    log(`CSL-04 after reopening ${JSON.stringify(again.textSince(mark).slice(-300))}`)
     expect(checked, 'the old shell and its & sleep are dead, the nohup sleep still runs').toBe(true)
 
     again.sendBinary('exit\r')
