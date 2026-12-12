@@ -1142,11 +1142,12 @@ test.describe.serial('vm', () => {
   })
 
   // titan-ops features/vm/design.md#vm-console · OpenViCloud/titan-control-plane:Titan.Infrastructure/Incus/IncusConsoleSession.cs
-  // (DisposeAsync: closing the control socket kills the shell, a background job of the guest keeps running) ·
+  // (DisposeAsync: closing the control socket kills the shell; bash passes the hang-up on to its jobs, so a job
+  // started with & stops and one started with nohup keeps running) ·
   // OpenViCloud/titan-control-plane:Titan.Infrastructure/Sessions/ConsoleRelay.cs (WindowResizeOf: the resize text frame
   // becomes the shell's window size) · OpenViCloud/titan-control-plane:Titan.Infrastructure/Endpoints/Vm/OpenVmConsoleEndpoint.cs
   // (RunAsync: one vm.console_requested per session that opens; `exit` ends the session: reason "the session ended").
-  test('CSL-04 resize gives stty size 40 120; closing kills the shell and a background job survives; exit ends the session', async () => {
+  test('CSL-04 resize gives stty size 40 120; closing kills the shell and an & job, a nohup job survives; exit ends the session', async () => {
     test.setTimeout(10 * 60_000)
     const first = consoleSession
     expect(first !== null && !first.isClosed(), "CSL-03's session is still open").toBe(true)
@@ -1155,7 +1156,7 @@ test.describe.serial('vm', () => {
     first!.sendText(JSON.stringify({ type: 'resize', cols: 120, rows: 40 }))
     await sleep(1_000)
     let mark = first!.bytes()
-    first!.sendBinary('stty size; echo $$ > /tmp/csl04-pid; sleep 600 &\r')
+    first!.sendBinary('stty size; echo $$ > /tmp/csl04-pid; sleep 600 & nohup sleep 601 >/dev/null 2>&1 &\r')
     const sizeLine = /(?:^|[^0-9A-Za-z])40 120\r*\n/ // the shell may print bracketed-paste escapes before the line
     const sized = await first!.until(() => sizeLine.test(first!.textSince(mark)), 30_000)
     log(`CSL-04 stty size → ${JSON.stringify(first!.textSince(mark).slice(0, 160))}`)
@@ -1169,10 +1170,10 @@ test.describe.serial('vm', () => {
     opened.push(again)
     expect(again.status, again.code).toBe(101)
     mark = again.bytes()
-    again.sendBinary('kill -0 $(cat /tmp/csl04-pid) 2>&1; pgrep -c -u ubuntu -x sleep\r')
-    const checked = await again.until(() => again.textSince(mark).includes('No such process') && /(?:^|\n)1\r*\n/.test(again.textSince(mark)), 60_000)
+    again.sendBinary('kill -0 $(cat /tmp/csl04-pid) 2>&1; echo "BG=$(pgrep -c -u ubuntu -x -f \'sleep 600\') NOHUP=$(pgrep -c -u ubuntu -x -f \'sleep 601\')"\r')
+    const checked = await again.until(() => again.textSince(mark).includes('No such process') && again.textSince(mark).includes('BG=0 NOHUP=1'), 60_000)
     log(`CSL-04 after reopening ${JSON.stringify(again.textSince(mark).slice(0, 200))}`)
-    expect(checked, 'the old shell is dead and the background sleep still runs').toBe(true)
+    expect(checked, 'the old shell and its & sleep are dead, the nohup sleep still runs').toBe(true)
 
     again.sendBinary('exit\r')
     const ended = await again.until(() => again.isClosed(), 30_000)
