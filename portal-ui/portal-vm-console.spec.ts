@@ -962,7 +962,7 @@ test.describe.serial('portal-ui vm: console password, stop timeout panel and Con
     const stillCovers = await panel.boundingBox()
     expect([Math.round(stillCovers!.width), Math.round(stillCovers!.height)], 'Esc left the panel over the viewport').toEqual([1440, 900])
     const mark = await typeLine('cat /tmp/ui54')
-    const saved = await until(() => /\nabc\r*\n/.test(screen.received.slice(mark)), 15_000)
+    const saved = await until(() => /[\r\n]abc\r*\n/.test(screen.received.slice(mark)), 15_000)
     log(`UI-54 cat → ${JSON.stringify(screen.received.slice(mark).slice(0, 120))}`)
     expect(saved, 'Esc left insert mode: :wq wrote abc').toBe(true)
     await page.screenshot({ path: `${RESULTS}/UI-54-expanded.png` })
