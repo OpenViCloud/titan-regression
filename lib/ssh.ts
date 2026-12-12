@@ -70,15 +70,9 @@ export async function upgrade(path: string): Promise<Upgrade> {
   })
 }
 
-// SSH-08 of plan.md, run by vm/vm.spec.ts (dev) and vm/ssh-sessions/ssh-sessions.spec.ts (prd) on a running VM of
-// beta-user while no other SSH session of that tenant is open · titan-ops features/vm/design.md#ssh-session ·
-// OpenViCloud/titan-control-plane:Titan.Infrastructure/Endpoints/Vm/OpenVmSshEndpoint.cs HandleAsync
-// (limiter.TryAcquireAsync before request.HandleAsync: a refusal records no vm.ssh_requested) ·
-// OpenViCloud/titan-control-plane:Titan.Infrastructure/Sessions/ShellSessionLimiter.cs MaxSessionsPerTenant (5, one row
-// each in core.shell_sessions, so every control plane replica counts the same) · the guest's sshd ends an
-// unauthenticated session after its LoginGraceTime (120 s by default), so the sixth is opened while the five are surely
-// still held.
-export async function fiveSessionsThenRefused(vmId: string, vmName: string): Promise<void> {
+// Waits until the guest takes SSH: three upgrades of /ssh in a row get 101 and the SSH banner within 2 s (at most
+// GUEST_START_WAIT_MS). Used by SSH-08 before it counts sessions, and by UI-40 before it adds a key.
+export async function untilSshAnswers(vmId: string, label: string): Promise<void> {
   const path = `/v1/tenant/vms/${vmId}/ssh`
   // The guest may still be starting (422 VM_AGENT_NOT_READY, then 422 VM_SSH_NOT_READY until its sshd listens). Right
   // after sshd first listens the guest can still hold the banner past the control plane's wait and drop connections
@@ -92,10 +86,10 @@ export async function fiveSessionsThenRefused(vmId: string, vmName: string): Pro
     if (probe.status === 101) {
       const quick = await Promise.race([probe.firstByte.then(() => true), sleep(2_000).then(() => false)])
       probe.socket!.destroy()
-      log(`SSH-08 probe → 101, banner ${quick ? 'within 2 s' : 'not within 2 s'}`)
+      log(`${label} probe → 101, banner ${quick ? 'within 2 s' : 'not within 2 s'}`)
       quickInARow = quick ? quickInARow + 1 : 0
     } else {
-      log(`SSH-08 probe → ${probe.status} ${probe.code}`)
+      log(`${label} probe → ${probe.status} ${probe.code}`)
       expect(['VM_AGENT_NOT_READY', 'VM_SSH_NOT_READY'], `probe ${probe.status} ${probe.code}`).toContain(probe.code)
       quickInARow = 0
     }
@@ -104,6 +98,19 @@ export async function fiveSessionsThenRefused(vmId: string, vmName: string): Pro
       await sleep(10_000)
     }
   }
+}
+
+// SSH-08 of plan.md, run by vm/vm.spec.ts (dev) and vm/ssh-sessions/ssh-sessions.spec.ts (prd) on a running VM of
+// beta-user while no other SSH session of that tenant is open · titan-ops features/vm/design.md#ssh-session ·
+// OpenViCloud/titan-control-plane:Titan.Infrastructure/Endpoints/Vm/OpenVmSshEndpoint.cs HandleAsync
+// (limiter.TryAcquireAsync before request.HandleAsync: a refusal records no vm.ssh_requested) ·
+// OpenViCloud/titan-control-plane:Titan.Infrastructure/Sessions/ShellSessionLimiter.cs MaxSessionsPerTenant (5, one row
+// each in core.shell_sessions, so every control plane replica counts the same) · the guest's sshd ends an
+// unauthenticated session after its LoginGraceTime (120 s by default), so the sixth is opened while the five are surely
+// still held.
+export async function fiveSessionsThenRefused(vmId: string, vmName: string): Promise<void> {
+  const path = `/v1/tenant/vms/${vmId}/ssh`
+  await untilSshAnswers(vmId, 'SSH-08')
   await sleep(15_000)
 
   const before = countOf(await activityOf(vmName), 'vm.ssh_requested')

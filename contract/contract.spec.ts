@@ -12,9 +12,10 @@ import { portalConfigOf } from './portal-config'
 // actions answer 202 with no body) are asserted where each route runs: NET-06, VM-08, TEN-02, TEN-04, BIL-08 and
 // BIL-04, BIL-07, BIL-10, CAT-06.
 
-// The thirteen creates that carry IRequiresIdempotencyKey (OpenViCloud/titan-control-plane:Titan.Infrastructure/Endpoints/{Vm,Volume,
-// Network,VmSnapshots,VolumeSnapshots,TopUp,SshKey,ApiToken,LoadBalancer,VmKeyAdditions}/*). Route ids are random: the key check runs before the endpoint.
-function thirteenCreates(): Array<{ as: 'tenant' | 'admin', path: string }> {
+// The nineteen creates that carry IRequiresIdempotencyKey (OpenViCloud/titan-control-plane:Titan.Infrastructure/Endpoints/{Vm,Volume,
+// Network,VmSnapshots,VolumeSnapshots,TopUp,SshKey,ApiToken,LoadBalancer,VmKeyAdditions,Backup,Function,FunctionSecret}/*). Route ids
+// and names are random: the key check runs before the endpoint, and before any function cluster is read.
+function createsNeedingAKey(): Array<{ as: 'tenant' | 'admin', path: string }> {
   const id = randomUUID()
   return [
     { as: 'tenant', path: '/v1/tenant/vms' },
@@ -30,6 +31,12 @@ function thirteenCreates(): Array<{ as: 'tenant' | 'admin', path: string }> {
     { as: 'tenant', path: '/v1/tenant/load-balancers' },
     { as: 'tenant', path: `/v1/tenant/vms/${id}/key-additions` },
     { as: 'admin', path: '/v1/admin/topups/grant' },
+    { as: 'admin', path: `/v1/admin/backups/vms/${id}/restore` },
+    { as: 'admin', path: `/v1/admin/backups/volumes/${id}/restore` },
+    { as: 'tenant', path: '/v1/tenant/functions' },
+    { as: 'tenant', path: `/v1/tenant/functions/${id}/versions` },
+    { as: 'tenant', path: '/v1/tenant/function-secrets' },
+    { as: 'tenant', path: `/v1/tenant/function-secrets/rg-con03-${id.slice(0, 8)}/versions` },
   ]
 }
 
@@ -83,9 +90,9 @@ test.describe.serial('contract', () => {
   })
 
   // OpenViCloud/titan-control-plane:Titan.Infrastructure/Auth/IdempotencyMiddleware.cs InvokeAsync (IDEMPOTENCY_KEY_REQUIRED)
-  test('CON-03 each of the thirteen creates without Idempotency-Key is 400 IDEMPOTENCY_KEY_REQUIRED', async () => {
-    const creates = thirteenCreates()
-    expect(creates.length).toBe(13)
+  test('CON-03 each of the nineteen creates without Idempotency-Key is 400 IDEMPOTENCY_KEY_REQUIRED', async () => {
+    const creates = createsNeedingAKey()
+    expect(creates.length).toBe(19)
     for (const create of creates) {
       const reply = await call(create.as, 'POST', create.path, {})
       log(`CON-03 ${create.path} → ${reply.status} ${reply.text.slice(0, 120)}`)
