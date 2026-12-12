@@ -240,7 +240,7 @@ test.describe.serial('cli', () => {
 test.describe('cli catalog', () => {
   // OpenViCloud/titan-cli:command/catalog/catalog.go NewCluster (cluster list) ·
   // titan-ops architecture/money-and-wallet.md#money-is-long-vnd (the money-of-tenant part
-  // of CLI-05 stays NOT COVERED in plan.md: no CLI command reads a tenant's own cost yet)
+  // of CLI-05 is CLI-43 in plan.md, not this test)
   test('CLI-05 cluster/template/size list match GET /v1/clusters, /v1/templates, /v1/vm-offerings to every digit', async () => {
     const { clusterId } = await envOf()
 
