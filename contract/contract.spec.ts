@@ -15,7 +15,8 @@ import { portalConfigOf } from './portal-config'
 // The nineteen creates that carry IRequiresIdempotencyKey (OpenViCloud/titan-control-plane:Titan.Infrastructure/Endpoints/{Vm,Volume,
 // Network,VmSnapshots,VolumeSnapshots,TopUp,SshKey,ApiToken,LoadBalancer,VmKeyAdditions,Backup,Function,FunctionSecret}/*). Route ids
 // and names are random: the key check runs before the endpoint, and before any function cluster is read.
-function createsNeedingAKey(): Array<{ as: 'tenant' | 'admin', path: string }> {
+// The function version upload takes multipart/form-data only (AllowFileUploads): a JSON body would be 415 before the key check.
+function createsNeedingAKey(): Array<{ as: 'tenant' | 'admin', path: string, multipart?: boolean }> {
   const id = randomUUID()
   return [
     { as: 'tenant', path: '/v1/tenant/vms' },
@@ -34,10 +35,19 @@ function createsNeedingAKey(): Array<{ as: 'tenant' | 'admin', path: string }> {
     { as: 'admin', path: `/v1/admin/backups/vms/${id}/restore` },
     { as: 'admin', path: `/v1/admin/backups/volumes/${id}/restore` },
     { as: 'tenant', path: '/v1/tenant/functions' },
-    { as: 'tenant', path: `/v1/tenant/functions/${id}/versions` },
+    { as: 'tenant', path: `/v1/tenant/functions/${id}/versions`, multipart: true },
     { as: 'tenant', path: '/v1/tenant/function-secrets' },
     { as: 'tenant', path: `/v1/tenant/function-secrets/rg-con03-${id.slice(0, 8)}/versions` },
   ]
+}
+
+// A multipart POST of the tenant with no Idempotency-Key: one small part named code.
+async function multipartWithoutKey(path: string): Promise<{ status: number, text: string, url: string }> {
+  await startLocalProxyIfNeeded(API)
+  const form = new FormData()
+  form.append('code', new Blob([Buffer.from('rg-con03')]), 'rg-con03.zip')
+  const res = await fetch(`${API}${path}`, { method: 'POST', headers: await headersOf('tenant'), body: form })
+  return { status: res.status, text: await res.text(), url: `POST ${path}` }
 }
 
 async function raw(method: string, path: string, headers: Record<string, string>, body?: string): Promise<{ status: number, text: string, headers: Headers }> {
@@ -94,7 +104,7 @@ test.describe.serial('contract', () => {
     const creates = createsNeedingAKey()
     expect(creates.length).toBe(19)
     for (const create of creates) {
-      const reply = await call(create.as, 'POST', create.path, {})
+      const reply = create.multipart === true ? await multipartWithoutKey(create.path) : await call(create.as, 'POST', create.path, {})
       log(`CON-03 ${create.path} → ${reply.status} ${reply.text.slice(0, 120)}`)
       expectError(reply, 400, 'IDEMPOTENCY_KEY_REQUIRED')
     }

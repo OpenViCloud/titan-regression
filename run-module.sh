@@ -214,8 +214,10 @@ echo "module: $name specs: $spec_dir job: $job cronjob: $cronjob start: $(date -
 cd "$src" || exit 2
 if [ ! -d "$spec_dir" ]; then echo "no spec directory $src/$spec_dir" >&2; exit 2; fi
 
+# Server-side apply: a client-side apply keeps the whole ConfigMap in an annotation, which may not pass 262144 bytes,
+# while a ConfigMap holds up to 1 MiB (portal-ui with lib passed 300 kB).
 k -n "$ns" create configmap "$specs_cm" \
-  --from-file=lib --from-file="$spec_dir" --dry-run=client -o yaml | k -n "$ns" apply -f - || exit 2
+  --from-file=lib --from-file="$spec_dir" --dry-run=client -o yaml | k -n "$ns" apply --server-side --force-conflicts -f - || exit 2
 since="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 # pipefail: a failing kubectl, patch-job.py or create all end in `exit 2`.
 k -n "$ns" create job "$job" --from="cronjob/$cronjob" --dry-run=client -o json \
