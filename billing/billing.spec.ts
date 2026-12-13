@@ -459,7 +459,7 @@ test.describe.serial('billing', () => {
   })
 
   // Read only, as BIL-17: the previous UTC month's invoice that control-plane-invoice-generation issued, against its summary's perFunction.
-  // FN-05 AC-3 · titan-ops features/billing/invoice/design.md#invoice-generation · titan-ops architecture/money-and-wallet.md#round-once ·
+  // titan-ops features/billing/invoice/design.md#invoice-generation · titan-ops architecture/money-and-wallet.md#round-once ·
   // OpenViCloud/titan-control-plane:Titan.Application/Commands/Billing/Invoice/GenerateInvoicesForPeriodCommandHandler.cs (HandleAsync: one item per
   // (ResourceType, ResourceId), named from the first usage record, amount UsageRecord.TotalVnd of the group: rounded once) ·
   // OpenViCloud/titan-control-plane:Titan.Application/Queries/Billing/UsageRecord/GetTenantBillingSummaryQueryHandler.cs (HandleAsync: perFunction

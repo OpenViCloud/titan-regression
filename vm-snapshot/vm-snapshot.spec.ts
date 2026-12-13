@@ -447,7 +447,7 @@ test.describe.serial('vm-snapshot', () => {
   // VM_INVALID_STATUS) — titan-ops features/vm/design.md#conflict-and-delete-wins · titan-ops features/vm/design.md#operations-follow-incus ·
   // OpenViCloud/titan-control-plane:Titan.Domain/Aggregates/Vm/Vm.cs (EnsureNotInTransition: Starting, Stopping, Deleting, Snapshotting and
   // Creating refuse with VM_INVALID_STATUS) · OpenViCloud/titan-control-plane:Titan.Domain/Aggregates/Vm/Vm.Deletion.cs (a delete of a VM on
-  // the provider waits for the start or stop in flight: EnsureNotInTransition)
+  // the provider is refused while a start or stop is in flight: EnsureNotInTransition, VM_INVALID_STATUS)
   test('VMS-16 a snapshot asked while the VM is Stopping, Starting or Deleting is 422 VM_INVALID_STATUS, and a delete while Stopping or Starting too; stop, start and delete still end', async () => {
     // Room under the cap first.
     await holdCountedAt('VMS-16', Math.min((await countedOf(vmId)).length, ((await adminRow()).maxVmSnapshotsPerVm as number) - 1))
