@@ -1087,7 +1087,7 @@ test.describe.serial('portal-ui vm: console password, stop timeout panel and Con
     await sleep(1_000)
 
     mark = await typeLine(`python3 -c "import sys,tty; tty.setraw(0); print('RAW'+'MODE', flush=True); print(ord(sys.stdin.read(1)))"; stty sane`)
-    expect(await until(() => /(^|\n)RAWMODE\r?\n/.test(screen.received.slice(mark)), 15_000), 'raw mode is on').toBe(true)
+    expect(await until(() => /[\r\n]RAWMODE\r?\n/.test(screen.received.slice(mark)), 15_000), 'raw mode is on').toBe(true)
     const afterRaw = screen.received.length
     await page.keyboard.press('Control+V')
     const got = await until(() => /(^|[^0-9])22\r?\n/.test(screen.received.slice(afterRaw)), 15_000)
