@@ -101,7 +101,7 @@ test.describe.serial('contract', () => {
   })
 
   // OpenViCloud/titan-control-plane:Titan.Infrastructure/Auth/IdempotencyMiddleware.cs InvokeAsync (IDEMPOTENCY_KEY_REQUIRED)
-  test('CON-03 each of the nineteen creates without Idempotency-Key is 400 IDEMPOTENCY_KEY_REQUIRED', async () => {
+  test('CON-03 each of the nineteen listed creates without Idempotency-Key is 400 IDEMPOTENCY_KEY_REQUIRED', async () => {
     const creates = createsNeedingAKey()
     expect(creates.length).toBe(19)
     for (const create of creates) {
