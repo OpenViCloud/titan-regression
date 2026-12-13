@@ -5,15 +5,16 @@ import * as fs from 'node:fs'
 import { PORTAL, closeSessions, useBrowser } from './auth'
 import { startLocalProxyIfNeeded } from './local-proxy'
 import { API, RESULTS, bodyOf, call, expectStatus, get, log, newKey, sleep, startLog } from './api'
-import { RUN, activityOf, countOf, createVm, deleteVmAndWait, envOf, getVm, runNetwork, runs, vmShape, waitVm } from './fixtures'
+import { RUN, activityOf, countOf, createVm, deleteVmAndWait, envOf, getVm, listNetworks, runNetwork, runs, vmShape, waitNetwork, waitVm } from './fixtures'
 import { cleanUp } from './clean-up'
 import { newSecret } from './token'
 import { incusName } from './incus-names'
 import { BINARY, CLI_HOME, CliSshChain, type CliResult, cliAuthUrl, cliEnv, run, runCli, runWithStdin, setCliAuthUrl,
   sshOptions, untilGuestAnswers, waitForBinary } from './cli-ssh'
 
-// Cases CLI-01..18, CLI-20, CLI-21 of plan.md, in five describes that run in this order: 'cli' (CLI-01..03, CLI-06..11),
-// 'cli catalog' (CLI-05), 'cli lifecycle' (CLI-12..17, CLI-20, CLI-21), 'cli api token' (CLI-18), 'cli logout' (CLI-04). The binary is not in the image: when
+// Cases CLI-01..18, CLI-20..23, CLI-29..35 of plan.md, in six describes that run in this order: 'cli' (CLI-01..03, CLI-06..11),
+// 'cli catalog' (CLI-05), 'cli lifecycle' (CLI-12..17, CLI-20..23), 'cli network' (CLI-29..35), 'cli api token' (CLI-18),
+// 'cli logout' (CLI-04). The binary is not in the image: when
 // this spec logs BINARY_WAIT the agent copies `openvicloud` built for the pod's architecture from the CLI commit the
 // release measures to /work/bin/openvicloud, checks sha256, then touches /work/bin/openvicloud.ready
 // (OpenViCloud/titan-ops:.claude/shared/regression-suite.md §Runner).
@@ -24,7 +25,7 @@ import { BINARY, CLI_HOME, CliSshChain, type CliResult, cliAuthUrl, cliEnv, run,
 // which drops module state (authUrl, browserRef) and re-runs only the hooks of describes that still have tests
 // left — a root-level beforeAll runs again, a nested one does not. The CLI's own session lives on disk under
 // CLI_HOME and survives a worker restart, so login happens at most once. A red case in CLI-06..11's serial chain
-// skips the rest of the chain, so CLI-05, CLI-12..18 and CLI-04 sit in their own describes. CLI-10, the long idle
+// skips the rest of the chain, so CLI-05, CLI-12..18, CLI-29..35 and CLI-04 sit in their own describes. CLI-10, the long idle
 // session the edge sometimes cuts, is last of the chain. CLI-04 is last of all five because it logs the CLI out.
 // The CLI runner and the bodies of CLI-06..11 are in lib/cli-ssh.ts, shared with cli/edge/cli-edge.spec.ts.
 
@@ -800,6 +801,307 @@ test.describe.serial('cli lifecycle', () => {
     const names = (JSON.parse(listed.stdout) as Array<{ name: string }>).map((k) => k.name)
     expect(names).not.toContain(KEY_NAME)
     lifecycleKeyId = '' // deleted here; afterAll's DELETE would otherwise 404 on a second run after a mid-test failure.
+  })
+})
+
+// CLI-29..35: the network and network rule commands on networks of beta-user's own. CLI-29 raises maxNetworks for
+// this describe's two networks and CLI-34 gives it back; afterAll deletes what a red case left and gives it back again.
+test.describe.serial('cli network', () => {
+  test.describe.configure({ timeout: 25 * 60_000 })
+
+  const NET = `rg-netcli-${RUN}`
+  const NET2 = `rg-netcli2-${RUN}`
+  const NET3 = `rg-netcli3-${RUN}`
+  const NOPE = `rg-nope-${RUN}`
+  let tenantId = ''
+  let original: { maxVms: number, maxNetworks: number } | null = null
+  let netId = ''
+  let net2Id = ''
+  let rangeRuleId = ''
+
+  // maxVms and maxNetworks are mandatory in the body; a cap not sent keeps its value
+  // (OpenViCloud/titan-control-plane:Titan.Infrastructure/Endpoints/Tenant/UpdateTenantQuotaEndpoint.cs UpdateQuotaValidator, UpdateQuotaRequest).
+  async function setQuota(body: Record<string, number>): Promise<void> {
+    log(`quota ← ${JSON.stringify(body)}`)
+    expectStatus(await call('admin', 'PATCH', `/v1/tenants/${tenantId}/quota`, body), 204)
+  }
+
+  async function restoreQuota(): Promise<void> {
+    if (original !== null) {
+      await setQuota(original)
+      original = null
+    }
+  }
+
+  // Waits for the network's request to end, asks for its delete if it still wants to exist, waits for Deleted.
+  async function deleteNetwork(id: string): Promise<void> {
+    const settled = await waitNetwork(`network ${id} at rest`, id, (n) => n.status !== 'Creating' && n.status !== 'Deleting')
+    if (settled.status !== 'Deleted') {
+      expectStatus(await call('tenant', 'DELETE', `/v1/tenant/networks/${id}`), 202)
+    }
+    await waitNetwork(`network ${id} deleted`, id, (n) => n.status === 'Deleted')
+  }
+
+  async function rulesOf(id: string): Promise<any[]> {
+    return await get('tenant', `/v1/tenant/networks/${id}/firewall-rules`) as any[]
+  }
+
+  function idOf(stdout: string): string {
+    const match = stdout.match(/^ID:\s+(\S+)/m)
+    expect(match, `an ID line in: ${stdout.slice(0, 300)}`).not.toBeNull()
+    return match![1]
+  }
+
+  function liveIds(networks: any[]): string[] {
+    return networks.map((n) => `${n.id}:${n.status}`).sort()
+  }
+
+  test.beforeAll(async () => {
+    tenantId = (await get('tenant', '/v1/tenant')).id
+  })
+
+  test.afterAll(async () => {
+    const steps: Array<[string, () => Promise<void>]> = []
+    for (const id of [net2Id, netId]) {
+      if (id !== '') {
+        steps.push([`delete network ${id}`, () => deleteNetwork(id)])
+      }
+    }
+    steps.push(['give back maxNetworks', () => restoreQuota()])
+    await cleanUp(steps)
+  })
+
+  // OpenViCloud/titan-cli:command/network/network.go (newCreate, waitUntilCreated, Resolve, printNetwork; newList's columns
+  // NAME ID CLUSTER STATUS CIDR "PUBLIC IPV6" INGRESS EGRESS) · titan-ops features/cli/design.md#network-commands ·
+  // titan-ops features/network/design.md#firewall-default-policy (a network created with no policy: ingress Deny, egress Allow)
+  test('CLI-29 `network create --wait` with no flag reaches Created; list, get by name and id, and -o json match the API', async () => {
+    const row = (await get('admin', '/v1/tenants') as any[]).find((t) => t.id === tenantId)
+    expect(row, `tenant ${tenantId} in GET /v1/tenants`).toBeDefined()
+    const counting = (await listNetworks()).filter((n) => !['Deleting', 'Deleted', 'NotFound', 'Failed'].includes(n.status)).length
+    original = { maxVms: row.maxVms, maxNetworks: row.maxNetworks }
+    await setQuota({ maxVms: row.maxVms, maxNetworks: Math.max(row.maxNetworks, counting) + 2 })
+
+    const { clusterId } = await envOf()
+    const created = await runCli(['network', 'create', NET, '--cluster', clusterId, '--wait'])
+    log(`CLI-29 create exit=${created.code} stdout="${created.stdout.trim()}" stderr="${created.stderr.trim()}"`)
+    if (created.code === 0) {
+      netId = idOf(created.stdout)
+    } else {
+      netId = (await listNetworks()).find((n) => n.name === NET)?.id ?? ''
+    }
+    expect(created.code, created.stderr).toBe(0)
+    expect(created.stdout).toMatch(/^Status:\s+Created$/m)
+
+    const fromApi = await get('tenant', `/v1/tenant/networks/${netId}`)
+    const listed = await runCli(['network', 'list'])
+    log(`CLI-29 list exit=${listed.code}\n${listed.stdout}`)
+    expect(listed.code, listed.stderr).toBe(0)
+    const line = listed.stdout.split('\n').find((l) => l.split(/\s+/)[0] === NET)
+    expect(line, `a list line for ${NET}`).toBeDefined()
+    const cells = line!.trim().split(/\s+/)
+    expect(cells).toEqual(expect.arrayContaining([NET, netId, clusterId, 'Created', fromApi.cidr]))
+    expect(cells.slice(-2), 'INGRESS and EGRESS are the server defaults').toEqual(['Deny', 'Allow'])
+
+    const byName = await runCli(['network', 'get', NET])
+    const byId = await runCli(['network', 'get', netId])
+    expect(byName.code, byName.stderr).toBe(0)
+    expect(byId.code, byId.stderr).toBe(0)
+    expect(idOf(byName.stdout)).toBe(netId)
+    expect(idOf(byId.stdout)).toBe(netId)
+
+    const json = await runCli(['network', 'get', netId, '-o', 'json'])
+    expect(json.code, json.stderr).toBe(0)
+    const parsed = JSON.parse(json.stdout)
+    log(`CLI-29 json ${JSON.stringify({ id: parsed.id, status: parsed.status, in: parsed.defaultIngressPolicy, out: parsed.defaultEgressPolicy })}`)
+    for (const field of ['id', 'status', 'defaultIngressPolicy', 'defaultEgressPolicy']) {
+      expect(parsed[field], field).toBe(fromApi[field])
+    }
+  })
+
+  // OpenViCloud/titan-cli:command/network/network.go (parsePolicy: allow or deny in any case; newCreate) ·
+  // titan-ops features/cli/design.md#network-commands · titan-ops features/cli/design.md#error-codes
+  test('CLI-30 a policy word other than allow or deny is refused before any request; --ingress ALLOW --egress deny --ipv6 is sent; a taken name is NETWORK_NAME_TAKEN', async () => {
+    const { clusterId } = await envOf()
+    try {
+      const before = liveIds(await listNetworks())
+      const block = await runCli(['network', 'create', NET2, '--cluster', clusterId, '--ingress', 'block'])
+      log(`CLI-30 block exit=${block.code} stderr="${block.stderr.trim()}"`)
+      expect(block.code).not.toBe(0)
+      expect(block.stderr).toContain('"block"')
+      expect(block.stderr).toContain('allow or deny')
+      expect(liveIds(await listNetworks()), 'no new network').toEqual(before)
+
+      let ipv6 = true
+      let made = await runCli(['network', 'create', NET2, '--cluster', clusterId, '--ingress', 'ALLOW', '--egress', 'deny', '--ipv6', '--wait'])
+      log(`CLI-30 create exit=${made.code} stderr="${made.stderr.trim()}"`)
+      if (made.code !== 0 && /\((IPV6_NOT_AVAILABLE|IPV6_QUOTA_EXCEEDED)\)/.test(made.stderr)) {
+        ipv6 = false
+        test.info().annotations.push({ type: 'N/A', description: `the --ipv6 part: ${made.stderr.trim().slice(0, 160)}` })
+        made = await runCli(['network', 'create', NET2, '--cluster', clusterId, '--ingress', 'ALLOW', '--egress', 'deny', '--wait'])
+        log(`CLI-30 create without --ipv6 exit=${made.code} stderr="${made.stderr.trim()}"`)
+      }
+      if (made.code === 0) {
+        net2Id = idOf(made.stdout)
+      } else {
+        net2Id = (await listNetworks()).find((n) => n.name === NET2)?.id ?? ''
+      }
+      expect(made.code, made.stderr).toBe(0)
+      const fromApi = await get('tenant', `/v1/tenant/networks/${net2Id}`)
+      log(`CLI-30 api in=${fromApi.defaultIngressPolicy} out=${fromApi.defaultEgressPolicy} ipv6=${fromApi.publicIpv6Subnet}`)
+      expect(fromApi.defaultIngressPolicy).toBe('Allow')
+      expect(fromApi.defaultEgressPolicy).toBe('Deny')
+      if (ipv6) {
+        expect(fromApi.publicIpv6Subnet).not.toBeNull()
+      }
+
+      const taken = await runCli(['network', 'create', NET2, '--cluster', clusterId])
+      log(`CLI-30 taken exit=${taken.code} stderr="${taken.stderr.trim()}"`)
+      expect(taken.code).not.toBe(0)
+      expect(taken.stderr).toContain('(NETWORK_NAME_TAKEN)')
+    } finally {
+      if (net2Id !== '') {
+        const removed = await runCli(['network', 'delete', net2Id, '--yes', '--wait'])
+        log(`CLI-30 delete ${net2Id} exit=${removed.code} stderr="${removed.stderr.trim()}"`)
+        if (removed.code === 0) {
+          net2Id = ''
+        }
+      }
+    }
+  })
+
+  // OpenViCloud/titan-cli:command/network/rule.go (ruleBody, ports: one port, first-last, or "-"; waitUntilEnabled;
+  // newRuleList's columns ID DIRECTION PROTOCOL PORTS CIDR STATUS) · titan-ops features/cli/design.md#network-commands
+  test('CLI-31 `network rule add --wait` adds a port, a range and an ICMP rule; `rule list` and the API show their ports', async () => {
+    const adds: Array<[string, string[]]> = [
+      ['22', ['--direction', 'ingress', '--protocol', 'tcp', '--port', '22', '--cidr', '::/0']],
+      ['8000-8010', ['--direction', 'ingress', '--protocol', 'tcp', '--port', '8000-8010', '--cidr', '0.0.0.0/0']],
+      ['-', ['--direction', 'egress', '--protocol', 'icmp', '--cidr', '0.0.0.0/0']],
+    ]
+    const ids: Record<string, string> = {}
+    for (const [ports, flags] of adds) {
+      const added = await runCli(['network', 'rule', 'add', NET, ...flags, '--wait'])
+      log(`CLI-31 add ${ports} exit=${added.code} stdout="${added.stdout.trim()}" stderr="${added.stderr.trim()}"`)
+      expect(added.code, added.stderr).toBe(0)
+      expect(added.stdout).toMatch(/^Status:\s+enabled$/m)
+      ids[ports] = idOf(added.stdout)
+    }
+    rangeRuleId = ids['8000-8010']
+
+    const listed = await runCli(['network', 'rule', 'list', NET])
+    log(`CLI-31 rule list exit=${listed.code}\n${listed.stdout}`)
+    expect(listed.code, listed.stderr).toBe(0)
+    const fromApi = await rulesOf(netId)
+    expect(fromApi.length, 'the network has the three rules only').toBe(3)
+    const lines = listed.stdout.split('\n').filter((l) => /^[0-9a-f]{8}-/.test(l.trim()))
+    expect(lines.length).toBe(3)
+    const want: Record<string, [string, string]> = { '22': ['Ingress', 'TCP'], '8000-8010': ['Ingress', 'TCP'], '-': ['Egress', 'ICMP'] }
+    for (const [ports, id] of Object.entries(ids)) {
+      const cells = lines.find((l) => l.trim().startsWith(id))!.trim().split(/\s+/)
+      expect(cells.slice(1, 4), `rule ${id}`).toEqual([...want[ports], ports])
+    }
+    const port22 = fromApi.find((r) => r.id === ids['22'])
+    expect([port22.startPort, port22.endPort]).toEqual([22, 22])
+    const icmp = fromApi.find((r) => r.id === ids['-'])
+    expect([icmp.startPort, icmp.endPort]).toEqual([null, null])
+  })
+
+  // OpenViCloud/titan-cli:command/network/rule.go (ruleBody, parsePorts, parsePort) · titan-ops features/cli/design.md#network-commands
+  test('CLI-32 `rule add` refuses a missing or extra port, port 0, a reversed range, an unknown direction or protocol, before any request', async () => {
+    const before = (await rulesOf(netId)).length
+    const valid = { direction: 'ingress', protocol: 'tcp', port: '22' }
+    const cases: Array<[Record<string, string | null>, string]> = [
+      [{ port: null }, 'needs --port'],
+      [{ protocol: 'icmp' }, 'takes no --port'],
+      [{ port: '0' }, '1 to 65535'],
+      [{ port: '30-20' }, 'above the last'],
+      [{ direction: 'in' }, 'ingress or egress'],
+      [{ protocol: 'sctp' }, 'tcp, udp, icmp or all'],
+    ]
+    for (const [change, says] of cases) {
+      const flags: Record<string, string | null> = { ...valid, ...change }
+      const args = ['network', 'rule', 'add', NET, '--direction', flags.direction!, '--protocol', flags.protocol!, '--cidr', '::/0']
+      if (flags.port !== null) {
+        args.push('--port', flags.port!)
+      }
+      const refused = await runCli(args)
+      log(`CLI-32 ${JSON.stringify(change)} exit=${refused.code} stderr="${refused.stderr.trim()}"`)
+      expect(refused.code).not.toBe(0)
+      expect(refused.stderr).toContain(says)
+    }
+    expect((await rulesOf(netId)).length, 'no rule added').toBe(before)
+  })
+
+  // OpenViCloud/titan-cli:command/network/network.go (newRename) · OpenViCloud/titan-cli:command/network/rule.go (newRuleDelete) ·
+  // titan-ops features/cli/design.md#network-commands
+  test('CLI-33 rename; a declined rule delete keeps the rule; `--yes` deletes it within 5 minutes', async () => {
+    test.setTimeout(10 * 60_000)
+    const renamed = await runCli(['network', 'rename', NET, NET3])
+    log(`CLI-33 rename exit=${renamed.code} stderr="${renamed.stderr.trim()}"`)
+    expect(renamed.code, renamed.stderr).toBe(0)
+    const got = await runCli(['network', 'get', NET3])
+    expect(got.code, got.stderr).toBe(0)
+    expect(got.stdout).toMatch(new RegExp(`^Name:\\s+${NET3}$`, 'm'))
+
+    const declined = await runWithStdin(['network', 'rule', 'delete', NET3, rangeRuleId], 'n\n')
+    log(`CLI-33 decline exit=${declined.code} stderr="${declined.stderr.trim()}"`)
+    expect(declined.code).not.toBe(0)
+    expect(declined.stderr).toMatch(/not deleted/)
+    const stillListed = await runCli(['network', 'rule', 'list', NET3])
+    expect(stillListed.stdout).toContain(rangeRuleId)
+
+    const removed = await runCli(['network', 'rule', 'delete', NET3, rangeRuleId, '--yes'])
+    log(`CLI-33 delete exit=${removed.code} stderr="${removed.stderr.trim()}"`)
+    expect(removed.code, removed.stderr).toBe(0)
+    const until = Date.now() + 5 * 60_000
+    let gone = false
+    while (!gone && Date.now() < until) {
+      gone = !(await rulesOf(netId)).some((r) => r.id === rangeRuleId)
+      if (!gone) {
+        await sleep(10_000)
+      }
+    }
+    expect(gone, `rule ${rangeRuleId} gone from GET …/firewall-rules within 5 minutes`).toBe(true)
+  })
+
+  // OpenViCloud/titan-cli:command/network/network.go (newDelete, waitUntilDeleted) · titan-ops features/cli/design.md#network-commands
+  test('CLI-34 a declined network delete keeps it; `--yes --wait` deletes it and the list no longer has it', async () => {
+    test.setTimeout(10 * 60_000)
+    const declined = await runWithStdin(['network', 'delete', NET3], 'n\n')
+    log(`CLI-34 decline exit=${declined.code} stderr="${declined.stderr.trim()}"`)
+    expect(declined.code).not.toBe(0)
+    expect(declined.stderr).toMatch(/not deleted/)
+    const stillListed = await runCli(['network', 'list'])
+    expect(stillListed.stdout.split('\n').some((l) => l.split(/\s+/)[0] === NET3), `${NET3} still listed`).toBe(true)
+
+    const removed = await runCli(['network', 'delete', NET3, '--yes', '--wait'])
+    log(`CLI-34 delete exit=${removed.code} stderr="${removed.stderr.trim()}"`)
+    expect(removed.code, removed.stderr).toBe(0)
+    expect(removed.stderr).toContain(`Network ${NET3} deleted.`)
+    const reply = await call('tenant', 'GET', `/v1/tenant/networks/${netId}`)
+    log(`CLI-34 GET ${reply.status} ${reply.text.slice(0, 160)}`)
+    expect(reply.status === 404 || (reply.status === 200 && bodyOf(reply).status === 'Deleted'), `404 or Deleted: ${reply.status}`).toBe(true)
+    netId = ''
+    const listed = await runCli(['network', 'list'])
+    expect(listed.stdout.split('\n').some((l) => l.split(/\s+/)[0] === NET3), `${NET3} no longer listed`).toBe(false)
+    await restoreQuota()
+  })
+
+  // OpenViCloud/titan-cli:command/network/network.go (Resolve) · titan-ops features/cli/design.md#network-commands
+  test('CLI-35 get, rule add and delete of a network that does not exist name it and point to `network list`', async () => {
+    const before = liveIds(await listNetworks())
+    const commands = [
+      ['network', 'get', NOPE],
+      ['network', 'rule', 'add', NOPE, '--direction', 'ingress', '--protocol', 'tcp', '--port', '22', '--cidr', '::/0'],
+      ['network', 'delete', NOPE, '--yes'],
+    ]
+    for (const args of commands) {
+      const refused = await runCli(args)
+      log(`CLI-35 ${args.slice(1, 3).join(' ')} exit=${refused.code} stderr="${refused.stderr.trim()}"`)
+      expect(refused.code).not.toBe(0)
+      expect(refused.stderr).toContain(`no network named "${NOPE}"`)
+      expect(refused.stderr).toContain('openvicloud network list')
+    }
+    expect(liveIds(await listNetworks()), 'GET /v1/tenant/networks unchanged').toEqual(before)
   })
 })
 

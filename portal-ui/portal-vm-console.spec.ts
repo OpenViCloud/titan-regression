@@ -4,9 +4,10 @@ import { PORTAL, closeSessions, pageOf, useBrowser } from './auth'
 import { RESULTS, bodyOf, call, expectStatus, get, log, newKey, sleep, startLog } from './api'
 import { cleanUp } from './clean-up'
 import { RUN, envOf, nameOf, runNetwork, runs, waitVm } from './fixtures'
+import { untilSshAnswers } from './ssh'
 import { chooseLocation, chooseTemplateAndSize } from './vm-form'
 
-// Cases UI-35..UI-40, UI-42 and UI-44 of plan.md: the console password, stop timeout and cloud-init user data fields of the Create VM
+// Cases UI-35..UI-40, UI-42, UI-44 and UI-53..UI-57 of plan.md: the console password, stop timeout and cloud-init user data fields of the Create VM
 // form and its three sections at 375px and 1440px, the network the form chooses by itself, the Console tab of the VM page, its Stop timeout panel and its Add SSH key dialog. One VM, made through the form by
 // UI-35, is the subject of UI-36, UI-38, UI-39 (its user data read back) and UI-40; UI-37 sends no create; UI-44 makes and deletes one of its own. UI-36 opens console sessions of the tenant: they count toward its five SSH and console
 // sessions, so this file does not run beside a job that counts them (CLAUDE.md, shared data between lanes).
@@ -789,6 +790,326 @@ test.describe.serial('portal-ui vm: console password, stop timeout panel and Con
     await page.goto(PORTAL + '/', { waitUntil: 'networkidle' })
   })
 
+  // UI-53..UI-57: one console session of UI-35's VM, opened by UI-53 and closed by UI-57 (plan.md: the same session for the
+  // five). `screen` holds the page, the bytes the console sent and the size the shell last printed.
+  const SCREEN = {
+    en: { terminal: 'VM console terminal', expand: 'Expand', collapse: 'Collapse', fullScreen: 'Full screen', exitFullScreen: 'Exit full screen', connect: 'Connect', reconnect: 'Reconnect', disconnect: 'Disconnect', keysHint: 'Paste with Ctrl+Shift+V (Cmd+V on a Mac); Ctrl+V goes to the shell. The mouse wheel scrolls back through the output, and moves up and down in vim or less.' },
+    vi: { terminal: 'Terminal console của VM', expand: 'Phóng to', collapse: 'Thu nhỏ', fullScreen: 'Toàn màn hình', exitFullScreen: 'Thoát toàn màn hình', connect: 'Kết nối', reconnect: 'Kết nối lại', disconnect: 'Ngắt kết nối', keysHint: 'Dán bằng Ctrl+Shift+V (Cmd+V trên Mac); Ctrl+V được gửi vào shell. Lăn chuột để xem lại output phía trên; trong vim hay less, lăn chuột để đi lên xuống.' },
+  }
+  const screen = { page: null as Page | null, received: '', viewport: null as { width: number, height: number } | null, hintBeforeConnect: -1, inPage900: { rows: 0, cols: 0 } }
+
+  function consoleRegion(): Locator {
+    return screen.page!.getByRole('region', { name: 'Console', exact: true })
+  }
+
+  // Types a line into the shell: a click on the terminal first, since a button click takes the focus.
+  async function typeLine(text: string): Promise<number> {
+    const page = screen.page!
+    await consoleRegion().locator('.xterm-screen').click()
+    const mark = screen.received.length
+    await page.keyboard.type(text)
+    await page.keyboard.press('Enter')
+    return mark
+  }
+
+  // `stty size` as the shell prints it: rows then columns (the echoed command holds no two numbers).
+  async function sttySize(label: string): Promise<{ rows: number, cols: number }> {
+    const mark = await typeLine('stty size')
+    const line = /(?:^|[^0-9A-Za-z])(\d+) (\d+)\r*\n/
+    const seen = await until(() => line.test(screen.received.slice(mark)), 20_000)
+    expect(seen, `${label}: stty size answers`).toBe(true)
+    const m = screen.received.slice(mark).match(line)!
+    const size = { rows: Number(m[1]), cols: Number(m[2]) }
+    log(`${label} stty size ${size.rows} ${size.cols}`)
+    return size
+  }
+
+  // Connect (or Reconnect) until the prompt shows; UI-36 already reached a shell on this VM, so a few tries suffice.
+  async function connect(lang: 'en' | 'vi'): Promise<void> {
+    const w = SCREEN[lang]
+    const panel = consoleRegion()
+    for (let attempt = 1; attempt <= 6; attempt++) {
+      screen.received = ''
+      const button = panel.getByRole('button', { name: attempt === 1 ? w.connect : w.reconnect, exact: true })
+      await button.click()
+      if (await until(() => screen.received.includes('ubuntu@'), 30_000)) {
+        return
+      }
+      await panel.locator('.xterm-screen').click()
+      await screen.page!.keyboard.press('Enter')
+      if (await until(() => screen.received.includes('ubuntu@'), 15_000)) {
+        return
+      }
+      await sleep(10_000)
+    }
+    expect(screen.received.includes('ubuntu@'), 'the ubuntu@ prompt').toBe(true)
+  }
+
+  // The scrollbar of the terminal as the page shows it (computed style, so a Tailwind `.invisible` counts).
+  async function scrollbarState(): Promise<{ history: string, opacity: string, visibility: string }> {
+    return await screen.page!.evaluate((label) => {
+      const el = document.querySelector(`[aria-label="${label}"]`)!
+      const bar = el.querySelector('.xterm-scrollable-element > .scrollbar.vertical')
+      const style = bar === null ? null : getComputedStyle(bar)
+      return { history: el.getAttribute('data-history') ?? '', opacity: style?.opacity ?? 'none', visibility: style?.visibility ?? 'none' }
+    }, SCREEN.en.terminal)
+  }
+
+  async function scrollbarBecomes(label: string, want: { history: string, opacity: string, visibility?: string }): Promise<void> {
+    let last = { history: '', opacity: '', visibility: '' }
+    const end = Date.now() + 10_000
+    while (Date.now() < end) {
+      last = await scrollbarState()
+      if (last.history === want.history && last.opacity === want.opacity && (want.visibility === undefined || last.visibility === want.visibility)) {
+        break
+      }
+      await sleep(300)
+    }
+    log(`${label} data-history=${last.history} opacity=${last.opacity} visibility=${last.visibility}`)
+    expect(last.history, `${label} data-history`).toBe(want.history)
+    expect(last.opacity, `${label} scrollbar opacity`).toBe(want.opacity)
+    if (want.visibility !== undefined) {
+      expect(last.visibility, `${label} scrollbar visibility`).toBe(want.visibility)
+    }
+  }
+
+  // titan-ops features/vm/design.md#console-screen (in its place on the page the screen reaches from its top to the window's
+  // bottom, above the key hint, never under 480 px; a change of the window gives the shell a resize) ·
+  // OpenViCloud/titan-cloud-console:portal/src/components/vm/VmConsolePanel.tsx (screenHeightIn, MIN_SCREEN_HEIGHT 480) ·
+  // OpenViCloud/titan-cloud-console:portal/src/i18n/en.ts (vmConsole.terminal, vmConsole.keysHint). Also reads, before Connect, the
+  // key hint that UI-57 checks is absent then.
+  test('UI-53 in its place on the page the console reaches the window bottom above the key hint, never under 480 px, and a smaller window gives the shell fewer rows', async () => {
+    test.skip(vmId === '', 'UI-35 made no VM')
+    test.setTimeout(15 * 60_000)
+    await waitVm('UI-53 vm runs', vmId, runs)
+    const page = await pageOf('tenant')
+    screen.page = page
+    screen.viewport = page.viewportSize()
+    page.on('websocket', (ws) => {
+      if (!new URL(ws.url()).pathname.endsWith(`/v1/tenant/vms/${vmId}/console`)) {
+        return
+      }
+      ws.on('framereceived', (frame) => {
+        screen.received += typeof frame.payload === 'string' ? frame.payload : frame.payload.toString('utf8')
+      })
+    })
+    await page.setViewportSize({ width: 1440, height: 1200 })
+    await useLanguage(page, `/vms/${vmId}`, 'en')
+    await page.getByRole('tab', { name: 'Console', exact: true }).click()
+    await expect(consoleRegion().getByRole('button', { name: SCREEN.en.connect, exact: true })).toBeVisible()
+    screen.hintBeforeConnect = await page.getByText(SCREEN.en.keysHint, { exact: true }).count()
+    await page.screenshot({ path: `${RESULTS}/UI-53-before-connect.png` })
+    await connect('en')
+    const terminal = page.getByLabel(SCREEN.en.terminal, { exact: true })
+    await expect(terminal).toBeVisible()
+    await sleep(1_000)
+    const at1200 = await sttySize('UI-53 1440x1200')
+    const box1200 = await terminal.boundingBox()
+    const scroll = await page.evaluate(() => ({ scrollHeight: document.documentElement.scrollHeight, innerHeight: window.innerHeight }))
+    const hint = await page.getByText(SCREEN.en.keysHint, { exact: true }).boundingBox()
+    log(`UI-53 1440x1200 screen ${JSON.stringify(box1200)} page ${JSON.stringify(scroll)} hint ${JSON.stringify(hint)}`)
+    await page.screenshot({ path: `${RESULTS}/UI-53-1200.png` })
+    expect(box1200!.height, 'taller than 480 px at 1440x1200').toBeGreaterThan(480)
+    expect(scroll.scrollHeight, 'the page does not scroll').toBeLessThanOrEqual(scroll.innerHeight)
+    expect(hint!.y + hint!.height, 'the key hint inside the window').toBeLessThanOrEqual(scroll.innerHeight)
+
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await sleep(1_500)
+    const at900 = await sttySize('UI-53 1440x900')
+    expect(at900.rows, 'fewer rows at 900 than at 1200').toBeLessThan(at1200.rows)
+    expect(at900.cols, 'the same columns').toBe(at1200.cols)
+    await page.screenshot({ path: `${RESULTS}/UI-53-900.png` })
+
+    await page.setViewportSize({ width: 1440, height: 500 })
+    await sleep(1_500)
+    const box500 = await terminal.boundingBox()
+    log(`UI-53 1440x500 screen ${JSON.stringify(box500)}`)
+    await page.screenshot({ path: `${RESULTS}/UI-53-500.png` })
+    expect(Math.round(box500!.height), 'exactly 480 px at 1440x500').toBe(480)
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await sleep(1_500)
+  })
+
+  // titan-ops features/vm/design.md#console-screen (Expand lays the console over the whole window; Esc goes to the shell;
+  // Collapse brings it back) · OpenViCloud/titan-cloud-console:portal/src/components/vm/VmConsolePanel.tsx (Display) ·
+  // OpenViCloud/titan-cloud-console:portal/src/i18n/en.ts (vmConsole.expand, vmConsole.collapse)
+  test('UI-54 Expand lays the console over the whole window with more rows and columns, Esc reaches vim, Collapse brings it back', async () => {
+    test.skip(screen.page === null, 'UI-53 opened no session')
+    const page = await pageOf('tenant')
+    expect(page, 'the page of UI-53').toBe(screen.page)
+    const panel = consoleRegion()
+    await typeLine('rm -f /tmp/ui54')
+    const before = await sttySize('UI-54 in page')
+    screen.inPage900 = before
+    await panel.getByRole('button', { name: SCREEN.en.expand, exact: true }).click()
+    await expect(panel.getByRole('button', { name: SCREEN.en.collapse, exact: true })).toBeVisible()
+    await expect(panel.getByRole('button', { name: SCREEN.en.expand, exact: true })).toHaveCount(0)
+    await sleep(1_500)
+    const box = await panel.boundingBox()
+    log(`UI-54 expanded region ${JSON.stringify(box)}`)
+    expect([Math.round(box!.x), Math.round(box!.y), Math.round(box!.width), Math.round(box!.height)], 'the region covers the viewport').toEqual([0, 0, 1440, 900])
+    const expanded = await sttySize('UI-54 expanded')
+    expect(expanded.rows, 'more rows expanded').toBeGreaterThan(before.rows)
+    expect(expanded.cols, 'more columns expanded').toBeGreaterThan(before.cols)
+    await typeLine('vim -u NONE /tmp/ui54')
+    await sleep(1_500)
+    await page.keyboard.press('i')
+    await page.keyboard.type('abc')
+    await page.keyboard.press('Escape')
+    await page.keyboard.type(':wq')
+    await page.keyboard.press('Enter')
+    await sleep(1_000)
+    const stillCovers = await panel.boundingBox()
+    expect([Math.round(stillCovers!.width), Math.round(stillCovers!.height)], 'Esc left the panel over the viewport').toEqual([1440, 900])
+    const mark = await typeLine('cat /tmp/ui54')
+    const saved = await until(() => /[\r\n]abc\r*\n/.test(screen.received.slice(mark)), 15_000)
+    log(`UI-54 cat → ${JSON.stringify(screen.received.slice(mark).slice(0, 120))}`)
+    expect(saved, 'Esc left insert mode: :wq wrote abc').toBe(true)
+    await page.screenshot({ path: `${RESULTS}/UI-54-expanded.png` })
+    await panel.getByRole('button', { name: SCREEN.en.collapse, exact: true }).click()
+    await expect(panel.getByRole('button', { name: SCREEN.en.expand, exact: true })).toBeVisible()
+    await sleep(1_500)
+    const after = await sttySize('UI-54 collapsed')
+    expect(after, 'Collapse gives back the size in the page').toEqual(before)
+    await page.screenshot({ path: `${RESULTS}/UI-54-collapsed.png` })
+  })
+
+  // titan-ops features/vm/design.md#console-screen (Full screen where the browser allows it; Exit full screen leaves it) ·
+  // OpenViCloud/titan-cloud-console:portal/src/components/vm/VmConsolePanel.tsx (fullScreenOffered: document.fullscreenEnabled;
+  // enterFullScreen: keyboard.lock(['Escape']); followFullScreen: the fullscreenchange listener). Esc in full screen on a desktop
+  // browser: NOT COVERED (plan.md), automation sends no real Esc to a full-screen page.
+  test('UI-55 Full screen makes the console region the full-screen element with more rows; Exit full screen brings it back', async () => {
+    test.skip(screen.page === null, 'UI-53 opened no session')
+    const page = await pageOf('tenant')
+    expect(page, 'the page of UI-53').toBe(screen.page)
+    const panel = consoleRegion()
+    const enabled = await page.evaluate(() => document.fullscreenEnabled)
+    log(`UI-55 document.fullscreenEnabled=${enabled}`)
+    if (!enabled) {
+      await expect(panel.getByRole('button', { name: SCREEN.en.fullScreen, exact: true })).toHaveCount(0)
+      test.info().annotations.push({ type: 'N/A', description: 'document.fullscreenEnabled is false in the runner' })
+      test.skip(true, 'N/A: document.fullscreenEnabled is false in the runner')
+    }
+    await panel.getByRole('button', { name: SCREEN.en.fullScreen, exact: true }).click()
+    await expect(panel.getByRole('button', { name: SCREEN.en.exitFullScreen, exact: true })).toBeVisible()
+    await expect(panel.getByRole('button', { name: SCREEN.en.expand, exact: true })).toHaveCount(0)
+    const element = await page.evaluate(() => document.fullscreenElement?.getAttribute('aria-label') ?? null)
+    expect(element, 'the console region is the full-screen element').toBe('Console')
+    await sleep(1_500)
+    const full = await sttySize('UI-55 full screen')
+    expect(full.rows, 'more rows than in the page').toBeGreaterThan(screen.inPage900.rows)
+    await page.screenshot({ path: `${RESULTS}/UI-55-full-screen.png` })
+    await panel.getByRole('button', { name: SCREEN.en.exitFullScreen, exact: true }).click()
+    await expect(panel.getByRole('button', { name: SCREEN.en.fullScreen, exact: true })).toBeVisible()
+    await expect.poll(() => page.evaluate(() => document.fullscreenElement === null), { message: 'no full-screen element' }).toBe(true)
+    await expect(panel.getByRole('button', { name: SCREEN.en.expand, exact: true })).toBeVisible()
+    await page.screenshot({ path: `${RESULTS}/UI-55-exited.png` })
+  })
+
+  // titan-ops features/vm/design.md#console-screen (a scrollbar while there is history; none on the alternate screen or after
+  // clear; 5000 lines of history) · OpenViCloud/titan-cloud-console:portal/src/components/vm/VmConsolePanel.tsx (SCROLLBACK_LINES,
+  // followHistory: data-history) · OpenViCloud/titan-cloud-console:portal/src/index.css (.console-screen[data-history] rules)
+  test('UI-56 the scrollbar shows while there is history, not in less nor after clear; 5000 lines of history are kept', async () => {
+    test.skip(screen.page === null, 'UI-53 opened no session')
+    test.setTimeout(10 * 60_000)
+    const page = await pageOf('tenant')
+    expect(page, 'the page of UI-53').toBe(screen.page)
+    const terminal = page.getByLabel(SCREEN.en.terminal, { exact: true })
+    const heading = page.getByRole('heading', { name: namePw, exact: true })
+    await typeLine('clear')
+    let mark = await typeLine('seq 200')
+    expect(await until(() => /\n200\r*\n/.test(screen.received.slice(mark)), 20_000), 'seq 200 printed').toBe(true)
+    await heading.hover()
+    await scrollbarBecomes('UI-56 after seq 200, mouse off the terminal', { history: 'scrolls', opacity: '1', visibility: 'visible' })
+    await page.screenshot({ path: `${RESULTS}/UI-56-history.png` })
+    await typeLine('less /etc/services')
+    await sleep(1_500)
+    await scrollbarBecomes('UI-56 in less', { history: 'none', opacity: '0' })
+    await page.keyboard.press('q')
+    await sleep(1_000)
+    await scrollbarBecomes('UI-56 after q', { history: 'scrolls', opacity: '1', visibility: 'visible' })
+    await typeLine('clear')
+    await sleep(1_000)
+    await terminal.hover()
+    await scrollbarBecomes('UI-56 after clear, mouse on the terminal', { history: 'none', opacity: '0' })
+    await page.screenshot({ path: `${RESULTS}/UI-56-after-clear.png` })
+
+    const rows = (await sttySize('UI-56')).rows
+    mark = await typeLine('clear; seq 6000')
+    expect(await until(() => /\n6000\r*\n/.test(screen.received.slice(mark)), 60_000), 'seq 6000 printed').toBe(true)
+    await sleep(1_000)
+    await terminal.hover()
+    const want = String(1002 - rows)
+    let top = ''
+    for (let i = 0; i < 60 && top !== want; i++) {
+      await page.mouse.wheel(0, -20_000)
+      await sleep(200)
+      top = (await terminal.locator('.xterm-rows > div').first().innerText()).trim()
+    }
+    log(`UI-56 rows ${rows}: top line of the history ${top}, want ${want}`)
+    await page.screenshot({ path: `${RESULTS}/UI-56-top-of-history.png` })
+    expect(top, 'the history holds 5000 lines and the screen').toBe(want)
+    await typeLine('clear')
+  })
+
+  // titan-ops features/vm/design.md#console-screen (one line of key hints under the terminal once it shows; Ctrl+V goes to the
+  // shell; the wheel moves up and down in vim) · OpenViCloud/titan-cloud-console:portal/src/components/vm/VmConsolePanel.tsx (the
+  // keysHint paragraph, only while shown) · OpenViCloud/titan-cloud-console:portal/src/i18n/en.ts,
+  // OpenViCloud/titan-cloud-console:portal/src/i18n/vi.ts (vmConsole.keysHint). Closes the session of UI-53.
+  test('UI-57 one line of key hints only once connected, in English then Vietnamese; the wheel moves vim down; Ctrl+V reaches the shell as 22', async () => {
+    test.skip(screen.page === null, 'UI-53 opened no session')
+    test.setTimeout(10 * 60_000)
+    const page = await pageOf('tenant')
+    expect(page, 'the page of UI-53').toBe(screen.page)
+    expect(screen.hintBeforeConnect, 'no key hint before Connect').toBe(0)
+    await expect(page.getByText(SCREEN.en.keysHint, { exact: true })).toHaveCount(1)
+    await expect(page.getByText(SCREEN.en.keysHint, { exact: true })).toBeVisible()
+
+    await typeLine('seq 200 > /tmp/ui57')
+    await typeLine('vim -u NONE /tmp/ui57')
+    await sleep(1_500)
+    const terminal = page.getByLabel(SCREEN.en.terminal, { exact: true })
+    await terminal.hover()
+    for (let notch = 0; notch < 5; notch++) {
+      await page.mouse.wheel(0, 100)
+      await sleep(200)
+    }
+    let mark = screen.received.length
+    await page.keyboard.type(":echo line('.')")
+    await page.keyboard.press('Enter')
+    const echoed = await until(() => /(^|[^0-9])(\d+)\s*$/.test(screen.received.slice(mark).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, ' ')), 10_000)
+    const line = screen.received.slice(mark).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, ' ').match(/(\d+)\s*$/)
+    log(`UI-57 vim line after 5 wheel notches: ${line?.[1]} (seen ${echoed})`)
+    expect(Number(line?.[1] ?? '0'), 'the wheel moved the cursor down').toBeGreaterThan(1)
+    await page.screenshot({ path: `${RESULTS}/UI-57-vim-wheel.png` })
+    await page.keyboard.type(':q')
+    await page.keyboard.press('Enter')
+    await sleep(1_000)
+
+    mark = await typeLine(`python3 -c "import sys,tty; tty.setraw(0); print('RAW'+'MODE', flush=True); print(ord(sys.stdin.read(1)))"; stty sane`)
+    expect(await until(() => /[\r\n]RAWMODE\r?\n/.test(screen.received.slice(mark)), 15_000), 'raw mode is on').toBe(true)
+    const afterRaw = screen.received.length
+    await page.keyboard.press('Control+V')
+    const got = await until(() => /(^|[^0-9])22\r?\n/.test(screen.received.slice(afterRaw)), 15_000)
+    log(`UI-57 Ctrl+V → ${JSON.stringify(screen.received.slice(afterRaw).slice(0, 60))}`)
+    expect(got, 'Ctrl+V reaches the shell as byte 22').toBe(true)
+    await page.screenshot({ path: `${RESULTS}/UI-57-en-hint.png` })
+    await consoleRegion().getByRole('button', { name: SCREEN.en.disconnect, exact: true }).click()
+
+    await useLanguage(page, `/vms/${vmId}`, 'vi')
+    await page.getByRole('tab', { name: 'Console', exact: true }).click()
+    await expect(page.getByText(SCREEN.vi.keysHint, { exact: true })).toHaveCount(0)
+    await connect('vi')
+    await expect(page.getByText(SCREEN.vi.keysHint, { exact: true })).toHaveCount(1)
+    await expect(page.getByText(SCREEN.vi.keysHint, { exact: true })).toBeVisible()
+    await page.screenshot({ path: `${RESULTS}/UI-57-vi-hint.png` })
+    await consoleRegion().getByRole('button', { name: SCREEN.vi.disconnect, exact: true }).click()
+    await page.goto(PORTAL + '/', { waitUntil: 'networkidle' })
+    if (screen.viewport !== null) {
+      await page.setViewportSize(screen.viewport)
+    }
+  })
+
   // titan-ops features/vm/user-stories.md#us-vm-add-key · titan-ops features/vm/design.md#vm-key-addition (only a Running VM; the
   // addition is Adding, then Added or Failed; restartNeeded false for a VM made since vendor-data writes the sshd config) ·
   // OpenViCloud/titan-cloud-console:portal/src/components/vm/AddSshKeyDialog.tsx (AddSshKeyAction: the button disabled unless
@@ -807,6 +1128,8 @@ test.describe.serial('portal-ui vm: console password, stop timeout panel and Con
     test.setTimeout(15 * 60_000)
     const vm = await waitVm('UI-40 vm runs', vmId, runs)
     test.skip(vm.status === 'Ready', 'N/A: the VM is Ready, not Running, and a key addition takes only Running (canAddVmKeys)')
+    // UI-36 waits only for a shell, not for cloud-init: the guest takes a key once it answers SSH like SSH-08 asks.
+    await untilSshAnswers(vmId, 'UI-40')
 
     const keyName = nameOf('keyui')
     const created = await call('tenant', 'POST', '/v1/tenant/ssh-keys', { name: keyName, publicKey: ed25519PublicKey(keyName) }, newKey())

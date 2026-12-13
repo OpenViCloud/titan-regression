@@ -458,7 +458,7 @@ class RepoPlanTest(unittest.TestCase):
 
     def test_the_modules_that_take_an_ipv6_slash_64_share_a_lane(self):
         groups = [set(group) for group in self.body["same_lane"]]
-        self.assertIn({"load-balancer", "portal-ui", "terraform-provider"}, groups)
+        self.assertIn({"load-balancer", "portal-ui", "terraform-provider", "cli"}, groups)
         run_lanes.load_plan(self.body)
 
     def test_the_shared_data_table_of_claude_md_has_one_row_per_module_and_the_lanes_of_lanes_json(self):

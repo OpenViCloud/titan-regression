@@ -4,7 +4,7 @@
   "agent_side": ["worker", "control-plane-image"],
   "per_lane": ["smoke", "cleanup"],
   "exclusive": [["billing", "concurrency"], ["billing", "admin"]],
-  "same_lane": [["load-balancer", "portal-ui", "terraform-provider"]],
+  "same_lane": [["load-balancer", "portal-ui", "terraform-provider", "cli"]],
   "lanes": {
     "a": {
       "cronjob": "titan-regression",
