@@ -13,8 +13,8 @@ import { portalConfigOf } from './portal-config'
 // BIL-04, BIL-07, BIL-10, CAT-06.
 
 // Nineteen of the twenty creates that carry IRequiresIdempotencyKey (OpenViCloud/titan-control-plane:Titan.Infrastructure/Endpoints/{Vm,Volume,
-// Network,VmSnapshots,VolumeSnapshots,TopUp,SshKey,ApiToken,LoadBalancer,VmKeyAdditions,Admin,Function,FunctionSecret}/*): the list of
-// plan.md CON-03; POST /v1/tenant/functions/{functionId}/key (Endpoints/Function/SetFunctionKeyEndpoint.cs) is not in it yet. Route ids
+// Network,VmSnapshots,VolumeSnapshots,TopUp,SshKey,ApiToken,LoadBalancer,VmKeyAdditions,Admin,Function,FunctionSecret}/*); plan.md CON-03
+// asks for all twenty, and POST /v1/tenant/functions/{functionId}/key (Endpoints/Function/SetFunctionKeyEndpoint.cs) is not listed yet. Route ids
 // and names are random: the key check runs before the endpoint, and before any function cluster is read.
 // The function version upload takes multipart/form-data only (AllowFileUploads): a JSON body would be 415 before the key check.
 function createsNeedingAKey(): Array<{ as: 'tenant' | 'admin', path: string, multipart?: boolean }> {
