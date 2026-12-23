@@ -1,4 +1,5 @@
 import { test, expect, type Locator, type Page } from '@playwright/test'
+import { createHash } from 'node:crypto'
 import { ADMIN, PORTAL, closeSessions, pageOf, useBrowser } from './auth'
 import { RESULTS, log, startLog } from './api'
 
@@ -204,16 +205,26 @@ test.describe.serial('portal-ui shell', () => {
   })
 
   // titan-ops features/public-site/design.md#brand-icon · titan-ops features/cloud-console/design.md#portal-shell ·
-  // OpenViCloud/titan-cloud-console:portal/src/components/shell/AppShell.tsx (BrandMark: <img src="/brand-mark.png" width 28
+  // OpenViCloud/titan-cloud-console:portal/src/components/shell/AppShell.tsx (BrandMark: <img src={BRAND_MARK_SRC} width 28
   // height 28 class h-7 w-7>, first in the top bar's brand link before brand and brandSuffix, and in the drawer's header before
   // brand; the old mark, an svg circle, is gone) · OpenViCloud/titan-admin-console:portal/src/components/shell/AppShell.tsx
   // (BrandMark, the same) · OpenViCloud/titan-admin-console:portal/src/admin/layout/AdminLayout.tsx (brand OpenViCloud,
-  // brandSuffix Admin) · OpenViCloud/titan-cloud-console:portal/index.html, OpenViCloud/titan-admin-console:portal/admin.html
-  // (link rel=icon type image/png href /favicon.png, link rel=apple-touch-icon href /apple-touch-icon.png) ·
-  // OpenViCloud/titan-cloud-console:portal/src/i18n/en.ts (shell.openNavigation)
-  test('UI-45 both portals show the OpenViCloud image mark before the brand in the top bar (and the customer drawer at 375px), and declare /favicon.png and /apple-touch-icon.png, served as PNG', async () => {
+  // brandSuffix Admin) · OpenViCloud/titan-cloud-console:portal/src/i18n/en.ts (shell.openNavigation).
+  // The hashed names are written by hand, no build step or vite plugin makes them (the portals' vite.config.ts has none):
+  // OpenViCloud/titan-cloud-console@61a1dc9a585da65ca7911fd7f592136fdfa1a218:portal/src/lib/brandIcon.ts (BRAND_MARK_SRC '/brand-mark-bb71e0a73a3e.png') ·
+  // OpenViCloud/titan-admin-console@a97aaf2947167999146759f5c84529be2e06954d:portal/src/lib/brandIcon.ts (BRAND_MARK_SRC, the same) ·
+  // OpenViCloud/titan-cloud-console@61a1dc9a585da65ca7911fd7f592136fdfa1a218:portal/index.html · OpenViCloud/titan-admin-console@a97aaf2947167999146759f5c84529be2e06954d:portal/admin.html (both: link rel=icon type
+  // image/png href /favicon-3b0f24a296ec.png, link rel=apple-touch-icon href /apple-touch-icon-97a59327a2d3.png) ·
+  // OpenViCloud/titan-cloud-console@61a1dc9a585da65ca7911fd7f592136fdfa1a218:portal/src/test/pageIcons.test.ts · OpenViCloud/titan-admin-console@a97aaf2947167999146759f5c84529be2e06954d:portal/src/test/pageIcons.test.ts
+  // (iconFile, 'each icon file is a PNG whose name carries the first 12 hex of its sha256': each name held to the bytes in public/)
+  // · OpenViCloud/titan-cloud-console@61a1dc9a585da65ca7911fd7f592136fdfa1a218:portal/nginx.conf · OpenViCloud/titan-admin-console@a97aaf2947167999146759f5c84529be2e06954d:portal/nginx.admin.conf (a .png kept a year, so new bytes
+  // need a new name). The spec reads the names from the pages, so a new icon needs no edit here, and hashes the bytes each portal serves.
+  test('UI-45 both portals show the /brand-mark-<12 hex>.png mark before the brand in the top bar (and the customer drawer at 375px), and declare /favicon-<12 hex>.png and /apple-touch-icon-<12 hex>.png, each name the sha256 of the PNG served', async () => {
     const PNG_SIGNATURE = '89504e470d0a1a0a'
-    const MARK = '/brand-mark.png'
+    const MARK = /^\/brand-mark-([0-9a-f]{12})\.png$/
+    const FAVICON = /^\/favicon-([0-9a-f]{12})\.png$/
+    const TOUCH_ICON = /^\/apple-touch-icon-([0-9a-f]{12})\.png$/
+    const MARK_IMG = 'img[src^="/brand-mark-"]'
 
     // The children of a brand element in order: the image by its src, then each non-empty text.
     const partsOf = (scope: Locator) => scope.evaluate((el) => Array.from(el.childNodes).map((node) => {
@@ -221,27 +232,47 @@ test.describe.serial('portal-ui shell', () => {
       return (node.textContent ?? '').trim()
     }).filter((part) => part !== ''))
 
-    const expectMark = async (scope: Locator, words: string[], at: string) => {
-      expect(await partsOf(scope), `${at}: the mark, then ${words.join(' ')}`).toEqual([`img ${MARK}`, ...words])
-      const mark = scope.locator(`img[src="${MARK}"]`)
+    // Checks the mark, then the words, and gives back the mark's src.
+    const expectMark = async (scope: Locator, words: string[], at: string): Promise<string> => {
+      const parts = await partsOf(scope)
+      const src = (parts[0] ?? '').replace(/^img /, '')
+      expect(parts[0] ?? '', `${at}: the image mark comes first, ${JSON.stringify(parts)}`).toMatch(/^img /)
+      expect(src, `${at}: the mark is /brand-mark-<12 hex>.png`).toMatch(MARK)
+      expect(parts.slice(1), `${at}: the mark, then ${words.join(' ')}`).toEqual(words)
+      const mark = scope.locator(`img[src="${src}"]`)
       await expect(mark).toBeVisible()
       const box = await mark.boundingBox()
       expect(box !== null && Math.round(box.width) === 28 && Math.round(box.height) === 28, `${at}: mark ${JSON.stringify(box)} is 28×28`).toBe(true)
-      expect(await mark.evaluate((img) => (img as HTMLImageElement).complete && (img as HTMLImageElement).naturalWidth > 0), `${at}: ${MARK} loaded`).toBe(true)
+      expect(await mark.evaluate((img) => (img as HTMLImageElement).complete && (img as HTMLImageElement).naturalWidth > 0), `${at}: ${src} loaded`).toBe(true)
       await expect(scope.locator('svg'), `${at}: no drawn circle mark`).toHaveCount(0)
+      return src
     }
 
-    const expectIcons = async (page: Page, origin: string, at: string) => {
-      await expect(page.locator('head link[rel="icon"]')).toHaveAttribute('href', '/favicon.png')
-      await expect(page.locator('head link[rel="icon"]')).toHaveAttribute('type', 'image/png')
-      await expect(page.locator('head link[rel="apple-touch-icon"]')).toHaveAttribute('href', '/apple-touch-icon.png')
-      for (const path of ['/favicon.png', '/apple-touch-icon.png', MARK]) {
+    // The two head links and the mark: each name matches its pattern, and its 12 hex are the first 12 of the sha256 of the bytes
+    // the portal serves under it, a 200 image/png.
+    const expectIcons = async (page: Page, origin: string, mark: string, at: string) => {
+      const favicon = page.locator('head link[rel="icon"]')
+      const touchIcon = page.locator('head link[rel="apple-touch-icon"]')
+      await expect(favicon).toHaveCount(1)
+      await expect(touchIcon).toHaveCount(1)
+      await expect(favicon).toHaveAttribute('type', 'image/png')
+      const files: Array<{ path: string, pattern: RegExp }> = [
+        { path: (await favicon.getAttribute('href')) ?? '', pattern: FAVICON },
+        { path: (await touchIcon.getAttribute('href')) ?? '', pattern: TOUCH_ICON },
+        { path: mark, pattern: MARK },
+      ]
+      for (const { path, pattern } of files) {
+        const named = pattern.exec(path)
+        expect(named, `${at}: ${path} matches ${pattern}`).not.toBeNull()
         const reply = await page.request.get(origin + path)
         expect(reply.status(), `${at} ${path}`).toBe(200)
         expect(reply.headers()['content-type'] ?? '', `${at} ${path} content-type`).toMatch(/^image\/png\b/)
-        expect((await reply.body()).subarray(0, 8).toString('hex'), `${at} ${path} is a PNG, not the SPA's HTML`).toBe(PNG_SIGNATURE)
+        const bytes = await reply.body()
+        expect(bytes.subarray(0, 8).toString('hex'), `${at} ${path} is a PNG, not the SPA's HTML`).toBe(PNG_SIGNATURE)
+        const sha = createHash('sha256').update(bytes).digest('hex')
+        expect(named?.[1], `${at} ${path}: the name carries the first 12 hex of sha256 ${sha} of the bytes served`).toBe(sha.slice(0, 12))
       }
-      log(`UI-45 ${at}: icon /favicon.png, apple-touch-icon /apple-touch-icon.png; /favicon.png, /apple-touch-icon.png, ${MARK} 200 image/png`)
+      log(`UI-45 ${at}: ${files.map((f) => f.path).join(', ')} 200 image/png, each name the first 12 hex of the sha256 of its bytes`)
     }
 
     const page = await pageOf('tenant')
@@ -251,18 +282,18 @@ test.describe.serial('portal-ui shell', () => {
       await page.evaluate(() => localStorage.setItem('ovc-lang', 'en'))
       await page.reload({ waitUntil: 'networkidle' })
       const brandOf = (p: Page) => p.getByRole('banner').locator('a[href="/"]').filter({ hasText: 'OpenViCloud' })
-      await expectMark(brandOf(page), ['OpenViCloud'], 'customer 1440')
+      const customerMark = await expectMark(brandOf(page), ['OpenViCloud'], 'customer 1440')
       await page.screenshot({ path: `${RESULTS}/UI-45-customer-1440.png` })
-      await expectIcons(page, PORTAL, 'customer')
+      await expectIcons(page, PORTAL, customerMark, 'customer')
 
       await page.setViewportSize({ width: 375, height: 812 })
       await page.reload({ waitUntil: 'networkidle' })
-      await expectMark(brandOf(page), ['OpenViCloud'], 'customer 375')
+      expect(await expectMark(brandOf(page), ['OpenViCloud'], 'customer 375'), 'customer 375: the same mark as at 1440').toBe(customerMark)
       await page.getByRole('button', { name: 'Open navigation' }).click()
       const sidebar = page.locator('#app-sidebar')
       await expect(sidebar).toHaveAttribute('data-open', 'true')
-      const drawerBrand = sidebar.locator('span').filter({ has: page.locator(`img[src="${MARK}"]`) })
-      await expectMark(drawerBrand, ['OpenViCloud'], 'customer 375 menu')
+      const drawerBrand = sidebar.locator('span').filter({ has: page.locator(MARK_IMG) })
+      expect(await expectMark(drawerBrand, ['OpenViCloud'], 'customer 375 menu'), 'customer 375 menu: the same mark as the top bar').toBe(customerMark)
       await page.screenshot({ path: `${RESULTS}/UI-45-customer-375-menu.png` })
     } finally {
       await page.setViewportSize({ width: 1400, height: 900 })
@@ -270,9 +301,9 @@ test.describe.serial('portal-ui shell', () => {
 
     const admin = await pageOf('admin')
     await admin.goto(ADMIN + '/', { waitUntil: 'networkidle' })
-    await expectMark(admin.getByRole('banner').locator('a[href="/"]').filter({ hasText: 'OpenViCloud' }), ['OpenViCloud', 'Admin'], 'admin 1400')
+    const adminMark = await expectMark(admin.getByRole('banner').locator('a[href="/"]').filter({ hasText: 'OpenViCloud' }), ['OpenViCloud', 'Admin'], 'admin 1400')
     await admin.screenshot({ path: `${RESULTS}/UI-45-admin.png` })
-    await expectIcons(admin, ADMIN, 'admin')
-    log('UI-45 the image mark before OpenViCloud in both top bars and the customer drawer, no svg mark left')
+    await expectIcons(admin, ADMIN, adminMark, 'admin')
+    log('UI-45 the hashed image mark before OpenViCloud in both top bars and the customer drawer, no svg mark left')
   })
 })
