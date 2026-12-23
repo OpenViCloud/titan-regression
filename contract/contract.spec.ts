@@ -12,9 +12,9 @@ import { portalConfigOf } from './portal-config'
 // actions answer 202 with no body) are asserted where each route runs: NET-06, VM-08, TEN-02, TEN-04, BIL-08 and
 // BIL-04, BIL-07, BIL-10, CAT-06.
 
-// Nineteen of the twenty creates that carry IRequiresIdempotencyKey (OpenViCloud/titan-control-plane:Titan.Infrastructure/Endpoints/{Vm,Volume,
-// Network,VmSnapshots,VolumeSnapshots,TopUp,SshKey,ApiToken,LoadBalancer,VmKeyAdditions,Admin,Function,FunctionSecret}/*); plan.md CON-03
-// asks for all twenty, and POST /v1/tenant/functions/{functionId}/key (Endpoints/Function/SetFunctionKeyEndpoint.cs) is not listed yet. Route ids
+// The twenty creates that carry IRequiresIdempotencyKey (OpenViCloud/titan-control-plane:Titan.Infrastructure/Endpoints/{Vm,Volume,
+// Network,VmSnapshots,VolumeSnapshots,TopUp,SshKey,ApiToken,LoadBalancer,VmKeyAdditions,Admin,Function,FunctionSecret}/*), the list of
+// OpenViCloud/titan-control-plane@aa6036edb07412aaa5e8e45c5bbfcb522f8e0a3a:Titan.Tests/Api/ApiIdempotencyKeyTests.cs (Creates). Route ids
 // and names are random: the key check runs before the endpoint, and before any function cluster is read.
 // The function version upload takes multipart/form-data only (AllowFileUploads): a JSON body would be 415 before the key check.
 function createsNeedingAKey(): Array<{ as: 'tenant' | 'admin', path: string, multipart?: boolean }> {
@@ -39,6 +39,7 @@ function createsNeedingAKey(): Array<{ as: 'tenant' | 'admin', path: string, mul
     { as: 'tenant', path: `/v1/tenant/functions/${id}/versions`, multipart: true },
     { as: 'tenant', path: '/v1/tenant/function-secrets' },
     { as: 'tenant', path: `/v1/tenant/function-secrets/rg-con03-${id.slice(0, 8)}/versions` },
+    { as: 'tenant', path: `/v1/tenant/functions/${id}/key` },
   ]
 }
 
@@ -101,9 +102,14 @@ test.describe.serial('contract', () => {
   })
 
   // OpenViCloud/titan-control-plane:Titan.Infrastructure/Auth/IdempotencyMiddleware.cs InvokeAsync (IDEMPOTENCY_KEY_REQUIRED)
-  test('CON-03 each of the nineteen listed creates without Idempotency-Key is 400 IDEMPOTENCY_KEY_REQUIRED', async () => {
+  // · titan-ops architecture/http-contract.md#create-returns-id · titan-ops features/public-api/design.md#creates
+  // · OpenViCloud/titan-control-plane@aa6036edb07412aaa5e8e45c5bbfcb522f8e0a3a:Titan.Infrastructure/Endpoints/Function/SetFunctionKeyEndpoint.cs
+  // (SetFunctionKeyEndpoint: IRequiresIdempotencyKey, route functionId:guid) · OpenViCloud/titan-control-plane@aa6036edb07412aaa5e8e45c5bbfcb522f8e0a3a:Titan.Host/Program.cs
+  // (UseMiddleware<IdempotencyMiddleware> before UseFastEndpoints: a missing key is 400 before SetFunctionKeyValidator and before
+  // SetFunctionKeyCommandHandler looks the function up, so a random function id answers the same as a real one)
+  test('CON-03 each of the twenty listed creates without Idempotency-Key is 400 IDEMPOTENCY_KEY_REQUIRED', async () => {
     const creates = createsNeedingAKey()
-    expect(creates.length).toBe(19)
+    expect(creates.length).toBe(20)
     for (const create of creates) {
       const reply = create.multipart === true ? await multipartWithoutKey(create.path) : await call(create.as, 'POST', create.path, {})
       log(`CON-03 ${create.path} → ${reply.status} ${reply.text.slice(0, 120)}`)
