@@ -47,6 +47,9 @@
           "module": "api-token"
         },
         {
+          "module": "hostile-input"
+        },
+        {
           "module": "cli"
         },
         {
