@@ -10,6 +10,7 @@ import { RUN, activityOf, countOf, createVm, deleteVmAndWait, envOf, existenceSh
 import { cleanUp } from './clean-up'
 import { newSecret } from './token'
 import { incusName } from './incus-names'
+import { jsonDifferences } from './json-diff'
 import { BINARY, CLI_HOME, CliSshChain, type CliResult, cliAuthUrl, cliEnv, run, runCli, runWithStdin, setCliAuthUrl,
   sshOptions, untilGuestAnswers, waitForBinary } from './cli-ssh'
 
@@ -470,62 +471,9 @@ async function removeLoadBalancer(id: string): Promise<void> {
   await pollUntil(`load balancer ${id} deleted`, () => readLoadBalancer(id), (lb) => lb.status === 'Deleted', existenceShape)
 }
 
-// Every load balancer of the tenant that carries this name and is not deleted: what a refused create must not have left.
+// Every load balancer of the tenant that carries this name, deleted or not: a refused create must have left none.
 async function loadBalancersNamed(name: string): Promise<any[]> {
-  return (await get('tenant', '/v1/tenant/load-balancers') as any[]).filter((lb) => lb.name === name && lb.status !== 'Deleted')
-}
-
-// --- CLI-43: the JSON a read command prints against the answer of its route ------------------------------------
-// The CLI decodes the answer into its generated types and encodes them again (OpenViCloud/titan-cli:output/printer.go
-// Printer.Object, Printer.Table): a null field comes back absent, a time comes back in Go's RFC 3339 form (`Z` for
-// +00:00, trailing zeros of the fraction dropped), a decimal keeps its digits as json.Number. So absent equals null,
-// two times are equal at the same instant to the nanosecond, and numbers compare by value.
-const INSTANT = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})$/
-
-function instantOf(text: string): string | null {
-  const match = INSTANT.exec(text)
-  if (match === null) {
-    return null
-  }
-  const seconds = Date.parse(`${match[1]}${match[3]}`)
-  if (Number.isNaN(seconds)) {
-    return null
-  }
-  return `${seconds / 1000}.${(match[2] ?? '').padEnd(9, '0')}`
-}
-
-// The paths where the two differ; a path in `skip` (`$.balance`) is not compared.
-function jsonDifferences(cli: unknown, api: unknown, skip: Set<string>, path = '$'): string[] {
-  if (skip.has(path)) {
-    return []
-  }
-  const absent = (value: unknown) => value === null || value === undefined
-  if (absent(cli) && absent(api)) {
-    return []
-  }
-  const shown = (value: unknown) => (JSON.stringify(value) ?? 'absent').slice(0, 160)
-  const differ = [`${path}: cli ${shown(cli)}, api ${shown(api)}`]
-  if (Array.isArray(api) || Array.isArray(cli)) {
-    if (!Array.isArray(api) || !Array.isArray(cli)) {
-      return differ
-    }
-    if (api.length !== cli.length) {
-      return [`${path}: cli has ${cli.length} items, api ${api.length}`]
-    }
-    return api.flatMap((item, i) => jsonDifferences(cli[i], item, skip, `${path}[${i}]`))
-  }
-  if (typeof api === 'object' && api !== null && typeof cli === 'object' && cli !== null) {
-    const keys = new Set([...Object.keys(api), ...Object.keys(cli)])
-    return [...keys].flatMap((key) => jsonDifferences((cli as any)[key], (api as any)[key], skip, `${path}.${key}`))
-  }
-  if (typeof api === 'string' && typeof cli === 'string') {
-    const apiInstant = instantOf(api)
-    const cliInstant = instantOf(cli)
-    if (apiInstant !== null && cliInstant !== null) {
-      return apiInstant === cliInstant ? [] : differ
-    }
-  }
-  return cli === api ? [] : differ
+  return (await get('tenant', '/v1/tenant/load-balancers') as any[]).filter((lb) => lb.name === name)
 }
 
 test.describe.serial('cli lifecycle', () => {
@@ -1123,16 +1071,21 @@ test.describe.serial('cli lifecycle', () => {
   // (GetVmMetricsValidator: 1h, 24h or 7d) · OpenViCloud/titan-control-plane:Titan.Application/Queries/Platform/ActivityEvent/ListActivityEventsQueryHandler.cs
   // (DefaultLimit 20). The VM part runs on VM2_NAME, Running after CLI-39. A balance, a cost and the metric points move with
   // the meter and the samples of each minute: those fields are left out, named in the log and in an annotation.
+  // A point's values: the last point's bucket takes the samples of the minute (and a 24h point, of several); its `at` is kept.
+  const POINT_VALUES = ['cpuPercent', 'memoryUsedBytes', 'memoryTotalBytes', 'rootFsUsedBytes', 'rootFsSizeBytes',
+    'diskReadBytesPerSecond', 'diskWriteBytesPerSecond'].map((field) => `points[*].${field}`)
   test('CLI-43 the read-only commands print with -o json what their route answers; `vm metrics --range 2h` is VALIDATION_ERROR; `tenant activity` shows 20 rows', async () => {
     test.setTimeout(10 * 60_000)
     const reads: Array<{ args: string[], route: string, skip: string[] }> = [
       { args: ['tenant', 'members'], route: '/v1/tenant/members', skip: [] },
       { args: ['tenant', 'activity'], route: '/v1/tenant/activity', skip: [] },
       { args: ['billing', 'summary'], route: '/v1/tenant/billing/summary',
-        skip: ['totalCost', 'computeCost', 'storageCost', 'functionCost', 'perVm', 'perFunction'] },
+        skip: ['totalCost', 'computeCost', 'storageCost', 'functionCost', 'perVm[*].totalCost', 'perFunction[*].totalCost'] },
       { args: ['billing', 'invoice', 'list'], route: '/v1/tenant/billing/invoices', skip: [] },
       { args: ['wallet', 'get'], route: '/v1/tenant/wallet', skip: ['balance'] },
-      { args: ['wallet', 'statement'], route: '/v1/tenant/wallet/statement', skip: ['closingBalance', 'lines'] },
+      // The statement is the wallet's ledger, every line kept as written (OpenViCloud/titan-control-plane:
+      // Titan.Application/Queries/Billing/Wallet/GetWalletStatementQueryHandler.cs): nothing in it moves within the minute.
+      { args: ['wallet', 'statement'], route: '/v1/tenant/wallet/statement', skip: [] },
       { args: ['wallet', 'topup', 'list'], route: '/v1/tenant/topups', skip: [] },
       { args: ['os-image', 'list'], route: '/v1/os-images', skip: [] },
       { args: ['function', 'runtime', 'list'], route: '/v1/function-runtimes', skip: [] },
@@ -1149,9 +1102,9 @@ test.describe.serial('cli lifecycle', () => {
     if (vmRuns) {
       const vm = `/v1/tenant/vms/${lifecycleVmId}`
       reads.push(
-        { args: ['vm', 'cost', VM2_NAME], route: `${vm}/cost`, skip: ['totalCost', 'breakdown'] },
-        { args: ['vm', 'metrics', VM2_NAME], route: `${vm}/metrics?range=1h`, skip: ['points'] },
-        { args: ['vm', 'metrics', VM2_NAME, '--range', '24h'], route: `${vm}/metrics?range=24h`, skip: ['points'] },
+        { args: ['vm', 'cost', VM2_NAME], route: `${vm}/cost`, skip: ['totalCost', 'breakdown[*].cost'] },
+        { args: ['vm', 'metrics', VM2_NAME], route: `${vm}/metrics?range=1h`, skip: POINT_VALUES },
+        { args: ['vm', 'metrics', VM2_NAME, '--range', '24h'], route: `${vm}/metrics?range=24h`, skip: POINT_VALUES },
         { args: ['vm', 'key-additions', VM2_NAME], route: `${vm}/key-additions`, skip: [] },
       )
     } else {

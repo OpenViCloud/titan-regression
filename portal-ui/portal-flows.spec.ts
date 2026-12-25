@@ -60,12 +60,22 @@ function moneyEn(amount: number): string {
   return `${Math.round(amount).toLocaleString('en-US')} ₫`
 }
 
-// The Billing page's usage table against the API's perVm by name and amount together (lib/billing-rows.ts): a row of
-// the table has two cells; the empty state has one, and the loading rows have no text, so the poll waits them out.
-async function expectBillingRows(main: Locator, expected: BillingRow[], label: string): Promise<void> {
-  const shown = async (): Promise<BillingRow[]> => {
+// The Billing page's two usage tables against the API's summary, each by name and amount together (lib/billing-rows.ts):
+// the VM table against perVm, the Function table against perFunction (OpenViCloud/titan-cloud-console:portal/src/pages/BillingPage.tsx:
+// the VM table hides when the month has function costs and no VM cost, the Function table when it has none). A table
+// is found by its first column's header; a row has two cells, the empty state one, and the loading rows have no text,
+// so the poll waits them out. A meter tick between the summary read and the page moves one row's amount
+// (titan-ops features/billing/metering/design.md#meter-liveness): with readAgain, each poll also reads the summary again,
+// and the page matches when it matches any summary read so far.
+type BillingSummary = { perVm: any[], perFunction?: any[] }
+type BillingHeaders = { vm: string, fn: string }
+
+async function expectBillingRows(main: Locator, first: BillingSummary, money: (amount: number) => string, headers: BillingHeaders,
+  label: string, readAgain?: () => Promise<BillingSummary>): Promise<void> {
+  const shown = async (header: string): Promise<BillingRow[]> => {
     const rows: BillingRow[] = []
-    for (const row of await main.locator('tbody tr').all()) {
+    const table = main.locator('table').filter({ has: main.getByRole('columnheader', { name: header, exact: true }) })
+    for (const row of await table.locator('tbody tr').all()) {
       const cells = await row.locator('td').allTextContents()
       if (cells.length === 2) {
         rows.push({ name: cells[0], amount: cells[1] })
@@ -73,8 +83,28 @@ async function expectBillingRows(main: Locator, expected: BillingRow[], label: s
     }
     return rows
   }
-  await expect.poll(async () => billingRowsDiff(expected, await shown()), { message: `${label}: the Billing rows against perVm` }).toEqual([])
-  log(`${label}: ${expected.length} Billing rows as perVm has them`)
+  const diffOf = async (summary: BillingSummary): Promise<string[]> => [
+    ...billingRowsDiff(summary.perVm.map((vm: any) => ({ name: vm.vmName, amount: money(vm.totalCost) })), await shown(headers.vm))
+      .map((d) => `VM ${d}`),
+    ...billingRowsDiff((summary.perFunction ?? []).map((fn: any) => ({ name: fn.name, amount: money(fn.totalCost) })), await shown(headers.fn))
+      .map((d) => `Function ${d}`),
+  ]
+  const summaries = [first]
+  await expect.poll(async () => {
+    if (readAgain) {
+      summaries.push(await readAgain())
+    }
+    let closest: string[] | undefined
+    for (const summary of summaries) {
+      const diff = await diffOf(summary)
+      if (closest === undefined || diff.length < closest.length) {
+        closest = diff
+      }
+    }
+    return closest
+  }, { message: `${label}: the Billing rows against perVm and perFunction` }).toEqual([])
+  log(`${label}: the Billing rows as perVm (${first.perVm.length}) and perFunction (${(first.perFunction ?? []).length}) have them, ` +
+    `${summaries.length} summary read(s)`)
 }
 
 // The month's cost shown on a page against the API's, read before and after the page: metering can tick a VM's usage up
@@ -464,7 +494,8 @@ test.describe.serial('portal-ui flows: billing, wallet and account pages', () =>
         await page.screenshot({ path: `${RESULTS}/UI-05-billing.png` })
         return text
       })
-    await expectBillingRows(page.locator('main'), after.perVm.map((vm: any) => ({ name: vm.vmName, amount: moneyEn(vm.totalCost) })), 'UI-05')
+    await expectBillingRows(page.locator('main'), after, moneyEn, { vm: 'Virtual Machine', fn: 'Function' }, 'UI-05',
+      async () => await get('tenant', `/v1/tenant/billing/summary?month=${currentMonth()}`))
 
     await page.goto(PORTAL + '/billing/invoices', { waitUntil: 'networkidle' })
     await expect(page.getByRole('heading', { level: 1, name: 'Invoices' })).toBeVisible()
@@ -612,8 +643,8 @@ test.describe.serial('portal-ui flows: billing, wallet and account pages', () =>
     expect(bodyOf(expired).code, 'the summary of the expired month').toBe('USAGE_PERIOD_EXPIRED')
 
     const views = [
-      { lang: 'en', locale: 'en-US', total: 'Total this month', back: 'Previous month', text: 'Detailed usage is kept for 90 days, so this month can no longer be shown.', link: 'See the invoices' },
-      { lang: 'vi', locale: 'vi-VN', total: 'Tổng tháng này', back: 'Tháng trước', text: 'Mức sử dụng chi tiết chỉ được giữ 90 ngày, nên tháng này không còn xem được.', link: 'Xem hoá đơn' },
+      { lang: 'en', locale: 'en-US', total: 'Total this month', back: 'Previous month', text: 'Detailed usage is kept for 90 days, so this month can no longer be shown.', link: 'See the invoices', headers: { vm: 'Virtual Machine', fn: 'Function' } },
+      { lang: 'vi', locale: 'vi-VN', total: 'Tổng tháng này', back: 'Tháng trước', text: 'Mức sử dụng chi tiết chỉ được giữ 90 ngày, nên tháng này không còn xem được.', link: 'Xem hoá đơn', headers: { vm: 'Máy ảo', fn: 'Function' } },
     ]
     const page = await pageOf('tenant')
     for (const view of views) {
@@ -627,7 +658,7 @@ test.describe.serial('portal-ui flows: billing, wallet and account pages', () =>
       await back.click()
       const total = main.getByText(view.total, { exact: true }).locator('xpath=following-sibling::p[1]')
       await expect(total).toHaveText(money(previous.totalCost))
-      await expectBillingRows(main, previous.perVm.map((vm: any) => ({ name: vm.vmName, amount: money(vm.totalCost) })), `UI-34 ${view.lang}`)
+      await expectBillingRows(main, previous, money, view.headers, `UI-34 ${view.lang}`)
       await page.screenshot({ path: `${RESULTS}/UI-34-previous-${view.lang}.png` })
 
       for (let k = 2; k <= clicks!; k++) {

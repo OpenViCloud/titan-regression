@@ -126,6 +126,7 @@ def run(phases, done_reads=0, earlier=None, **extra_env):
         env.pop("REGRESSION_WORKER_APPS", None) if "REGRESSION_WORKER_APPS" not in extra_env else None
         env.pop("REGRESSION_CP_ROLL_SECONDS", None) if "REGRESSION_CP_ROLL_SECONDS" not in extra_env else None
         env.pop("REGRESSION_PHASE4_KEYS", None) if "REGRESSION_PHASE4_KEYS" not in extra_env else None
+        env.pop("REGRESSION_GREP", None) if "REGRESSION_GREP" not in extra_env else None
         result = subprocess.run(
             ["bash", str(HERE / "run-module.sh"), str(tmp / "kubeconfig"), str(src), "mod", "t1",
              str(tmp / "out"), str(tmp / "logs")],
@@ -392,6 +393,35 @@ class Phase4KeysTest(unittest.TestCase):
             code, out, _ = run("Running", done_reads=1, FAKE_CREATED=str(created))
             self.assertEqual(code, 0, out)
             self.assertNotIn("PHASE4_KEY", created.read_text())
+
+
+
+class GrepTest(unittest.TestCase):
+    def job_env(self, **extra_env):
+        with tempfile.TemporaryDirectory() as tmp:
+            created = pathlib.Path(tmp) / "job.json"
+            code, out, calls = run("Running", done_reads=1, FAKE_CREATED=str(created), **extra_env)
+            env = json.loads(created.read_text())["spec"]["template"]["spec"]["containers"][0].get("env", []) \
+                if created.exists() else None
+            return code, out, calls, env
+
+    def test_the_grep_reaches_the_job_as_one_env_value(self):
+        code, out, _, env = self.job_env(REGRESSION_GREP="VM-24|NET-30 port 80")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(env, [{"name": "REGRESSION_GREP", "value": "VM-24|NET-30 port 80"}])
+        self.assertIn("grep: VM-24|NET-30 port 80", out)
+
+    def test_without_the_variable_the_job_has_no_grep(self):
+        code, out, _, env = self.job_env()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(env, [])
+        self.assertNotIn("grep:", out)
+
+    def test_a_grep_on_more_than_one_line_stops_the_run_before_any_job(self):
+        code, out, calls, _ = self.job_env(REGRESSION_GREP="VM-24\nNET-30")
+        self.assertEqual(code, 2, out)
+        self.assertIn("REGRESSION_GREP", out)
+        self.assertNotIn("create job", calls)
 
 
 if __name__ == "__main__":

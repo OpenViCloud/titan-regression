@@ -1,7 +1,7 @@
 {
   "max_pods": 2,
   "abort_on": ["smoke"],
-  "agent_side": ["worker", "control-plane-image"],
+  "agent_side": ["worker", "control-plane-image", "function", "site"],
   "per_lane": ["smoke", "cleanup"],
   "exclusive": [["billing", "concurrency"], ["billing", "admin"]],
   "same_lane": [["load-balancer", "portal-ui", "terraform-provider", "cli"]],

@@ -6,7 +6,11 @@ agent does the step's host commands in between. Every host command and every ans
 evidence as `[HH:MM:SSZ]` / `$ <command>` / output / `exit=<n>`.
 
     python3 phase4.py keys <dir>                      # key pairs v, u, x (ed25519, no passphrase); an existing pair is kept
+    python3 phase4.py load-key --dir <dir> --secret-command '<command>' [--hours 2]   # the host's key into a private agent
+    python3 phase4.py unload-key --dir <dir>
+    python3 phase4.py host-key --target <user@host> --fingerprint SHA256:<…> --out <known_hosts>
     python3 phase4.py connect --control <socket> --target <user@host> --known-hosts <file> [--ssh-config <file>]
+                              [--agent <dir>/agent.sock]
     python3 phase4.py wait --kubeconfig <kc> --job <job> [--timeout-minutes 80]   # prints the pending HOLD
     python3 phase4.py go|skip <step> --kubeconfig <kc> --job <job> [--log <file>] # answers it, returns once the spec has
     python3 phase4.py host --control <socket> --target <user@host> --log <file> [--keys <dir>] -- '<command>'
@@ -24,6 +28,13 @@ evidence as `[HH:MM:SSZ]` / `$ <command>` / output / `exit=<n>`.
     python3 phase4.py bak28 --kubeconfig <kc> --job <job> --log <file> [--every 5] [--backup-minutes 25]
     python3 phase4.py bak36 --kubeconfig <kc> --job <job> --log <file> [--every 5] [--backup-minutes 25] [--meter-minutes 15]
     python3 phase4.py disconnect --control <socket> --target <user@host>
+
+load-key starts an ssh-agent of its own on <dir>/agent.sock (<dir> mode 0700) and pipes the stdout of the secret command
+(any command that prints the host's private key, e.g. a read from the operators' vault) into `ssh-add -t`, so the key is
+never in a file, an argument or a log; it prints the key's fingerprint and LOAD_KEY=OK (exit 0), or LOAD_KEY=FAIL (exit
+1, agent stopped). unload-key stops that agent. host-key writes <known_hosts> with the host's ed25519 key only when its
+SHA256 fingerprint is the pinned one (HOST_KEY=MATCH, exit 0; HOST_KEY=MISMATCH, exit 3, nothing written). connect
+--agent then opens the master with that agent alone.
 
 <job> is the name run-module.sh gives the job (regression-<module>-<label>). The host command runs through the
 ControlMaster socket with stdin closed and BatchMode on, and only when `ssh -O check` finds the master (else exit 2: no
@@ -93,7 +104,9 @@ exit 2.
 Exit 2: usage, the pending HOLD is not the step asked for, or no ControlMaster on the socket. wait: exit 3 = the runner finished with no HOLD pending.
 """
 import argparse
+import base64
 import datetime
+import hashlib
 import json
 import os
 import re
@@ -269,9 +282,106 @@ def cmd_keys(args):
 def cmd_connect(args):
     # --ssh-config: a host only an ssh config names (dev: ~/.lima/titan-incus/ssh.config, target lima-titan-incus)
     config = ["-F", args.ssh_config] if args.ssh_config else []
+    # --agent: the private agent of load-key (the host's key from the vault), not the caller's
+    agent = ["-o", f"IdentityAgent={args.agent}"] if args.agent else []
     return subprocess.run(["ssh", *config, "-M", "-N", "-f", "-S", args.control, "-o", "ControlPersist=4h", "-o",
-                           "StrictHostKeyChecking=yes", "-o", f"UserKnownHostsFile={args.known_hosts}", "-o",
+                           "StrictHostKeyChecking=yes", "-o", f"UserKnownHostsFile={args.known_hosts}", *agent, "-o",
                            "BatchMode=yes", args.target], stdin=subprocess.DEVNULL).returncode
+
+
+AGENT_PID = re.compile(r"SSH_AGENT_PID=(\d+);")
+
+
+def agent_env(sock, pid=None):
+    env = {k: v for k, v in os.environ.items() if k not in ("SSH_AUTH_SOCK", "SSH_AGENT_PID")}
+    env["SSH_AUTH_SOCK"] = sock
+    if pid:
+        env["SSH_AGENT_PID"] = pid
+    return env
+
+
+def stop_agent(directory):
+    pid_file = os.path.join(directory, "agent.pid")
+    if not os.path.exists(pid_file):
+        return
+    with open(pid_file, encoding="utf-8") as fh:
+        pid = fh.read().strip()
+    out = subprocess.run(["ssh-agent", "-k"], env=agent_env(os.path.join(directory, "agent.sock"), pid),
+                         capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    print(f"agent pid {pid} stopped (exit {out.returncode})")
+    os.remove(pid_file)
+
+
+def cmd_load_key(args):
+    """A private ssh-agent with the one key the secret command prints, for --hours; the key goes command → pipe →
+    ssh-add, never into a file, an argument or the output."""
+    os.makedirs(args.dir, mode=0o700, exist_ok=True)
+    os.chmod(args.dir, 0o700)
+    stop_agent(args.dir)
+    sock = os.path.join(args.dir, "agent.sock")
+    if os.path.exists(sock):
+        os.remove(sock)
+    seconds = str(int(args.hours * 3600))
+    started = subprocess.run(["ssh-agent", "-a", sock, "-t", seconds], capture_output=True, text=True,
+                             stdin=subprocess.DEVNULL)
+    pid = AGENT_PID.search(started.stdout)
+    if started.returncode != 0 or not pid:
+        print(f"LOAD_KEY=FAIL ssh-agent did not start: {started.stderr.strip()}")
+        return 1
+    with open(os.path.join(args.dir, "agent.pid"), "w", encoding="utf-8") as fh:
+        fh.write(pid.group(1) + "\n")
+    secret = subprocess.Popen(["bash", "-c", args.secret_command], stdout=subprocess.PIPE, stdin=subprocess.DEVNULL)
+    added = subprocess.run(["ssh-add", "-t", seconds, "-"], stdin=secret.stdout, env=agent_env(sock),
+                           capture_output=True, text=True)
+    secret.stdout.close()
+    secret_code = secret.wait()
+    if secret_code != 0 or added.returncode != 0:
+        # ssh-add's own words name the input as (stdin) and never print the key.
+        print(f"LOAD_KEY=FAIL secret command exit {secret_code}, ssh-add exit {added.returncode}: "
+              f"{added.stderr.strip().splitlines()[-1] if added.stderr.strip() else ''}")
+        stop_agent(args.dir)
+        return 1
+    listed = subprocess.run(["ssh-add", "-l"], env=agent_env(sock), capture_output=True, text=True,
+                            stdin=subprocess.DEVNULL)
+    for line in listed.stdout.splitlines():
+        fields = line.split()
+        print("agent key:", " ".join(fields[:2] + fields[-1:]))
+    print(f"LOAD_KEY=OK agent={sock} hours={args.hours:g}")
+    return 0
+
+
+def cmd_unload_key(args):
+    stop_agent(args.dir)
+    return 0
+
+
+def key_fingerprint(blob):
+    """SHA256:<base64> of a public key's base64 body, as ssh-keygen -l prints it."""
+    digest = hashlib.sha256(base64.b64decode(blob)).digest()
+    return "SHA256:" + base64.b64encode(digest).decode().rstrip("=")
+
+
+def cmd_host_key(args):
+    """known_hosts with the host's ed25519 key only when its fingerprint is the pinned one."""
+    host = args.target.split("@")[-1]
+    scan = subprocess.run(["ssh-keyscan", "-t", "ed25519", host], capture_output=True, text=True,
+                          stdin=subprocess.DEVNULL, timeout=60)
+    keep, seen = [], []
+    for line in scan.stdout.splitlines():
+        fields = line.split()
+        if len(fields) < 3 or line.startswith("#"):
+            continue
+        fingerprint = key_fingerprint(fields[2])
+        seen.append(fingerprint)
+        if fingerprint == args.fingerprint:
+            keep.append(line)
+    if not keep:
+        print(f"HOST_KEY=MISMATCH got {','.join(seen) or 'nothing'} pinned {args.fingerprint}")
+        return 3
+    with open(args.out, "w", encoding="utf-8") as fh:
+        fh.write("\n".join(keep) + "\n")
+    print(f"HOST_KEY=MATCH {args.fingerprint} → {args.out}")
+    return 0
 
 
 def cmd_disconnect(args):
@@ -572,7 +682,7 @@ def wait_for(kube, step, minutes):
 def run_step_command(args, cmd, values, log):
     """One command of a step: rendered, run where it belongs, logged; (exit code, output)."""
     text = phase4_steps.render(cmd.text, values)
-    local = args.local or (cmd.outside and args.env == "release")
+    local = args.local or cmd.here or (cmd.outside and args.env == "release")
     command = substitute(text, args.keys)
     where = types.SimpleNamespace(local=local, control=args.control, target=args.target)
     deadline = time.monotonic() + (cmd.timeout or 0)
@@ -611,20 +721,21 @@ def cmd_step(args):
         facts = {**state.get("setup", {}), **held}
     if args.project:
         facts["project"] = args.project
-    options = {"env": args.env, "api": args.api, "keys": args.keys, "guestKnownHosts": args.guest_known_hosts}
+    options = {"env": args.env, "api": args.api, "keys": args.keys, "guestKnownHosts": args.guest_known_hosts,
+               "control": args.control, "target": args.target}
     where = "this machine" if args.local else args.target
     log = Log(args.log, f"phase4.py step {args.step} ({args.env}) · {where}")
     recorded = state.setdefault("recorded", {})
     commands = phase4_steps.STEPS[args.step](facts, options)
     known = {**facts, **{k: v for k, v in options.items() if v is not None}, **{k: "" for k in phase4_steps.RECORDED}}
     for cmd in commands:
+        if not args.keys and any("{" + k + "}" in cmd.text for k in (*phase4_steps.KEY_TOKENS, "keys")):
+            print(f"step {args.step} needs --keys (its commands read the keys V, U, X): nothing run")
+            return 2
         try:
             phase4_steps.render(cmd.text, known)
         except KeyError as missing:
             print(f"step {args.step} needs {missing.args[0]} (a fact of its HOLD or setup's, or an option): nothing run")
-            return 2
-        if not args.keys and any("{" + k + "}" in cmd.text for k in phase4_steps.KEY_TOKENS):
-            print(f"step {args.step} needs --keys (its commands read the keys V, U, X): nothing run")
             return 2
     for cmd in commands:
         values = {**facts, **{k: v for k, v in options.items() if v is not None}, **recorded}
@@ -1495,7 +1606,21 @@ def main(argv=None):
     ssh_opts(p)
     p.add_argument("--known-hosts", required=True)
     p.add_argument("--ssh-config")
+    p.add_argument("--agent")
     p.set_defaults(func=cmd_connect)
+    p = sub.add_parser("load-key")
+    p.add_argument("--dir", required=True)
+    p.add_argument("--secret-command", required=True)
+    p.add_argument("--hours", type=float, default=2)
+    p.set_defaults(func=cmd_load_key)
+    p = sub.add_parser("unload-key")
+    p.add_argument("--dir", required=True)
+    p.set_defaults(func=cmd_unload_key)
+    p = sub.add_parser("host-key")
+    p.add_argument("--target", required=True)
+    p.add_argument("--fingerprint", required=True)
+    p.add_argument("--out", required=True)
+    p.set_defaults(func=cmd_host_key)
     p = sub.add_parser("disconnect")
     ssh_opts(p)
     p.set_defaults(func=cmd_disconnect)
