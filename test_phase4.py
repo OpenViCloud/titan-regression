@@ -1448,7 +1448,7 @@ FAKE_ADD = textwrap.dedent('''\
     with open(state / "calls", "a") as calls:
         calls.write("ssh-add " + " ".join(sys.argv[1:]) + " sock=" + os.environ.get("SSH_AUTH_SOCK", "") + "\\n")
     if "-l" in sys.argv:
-        if not os.path.exists(os.environ.get("SSH_AUTH_SOCK", "")):
+        if not os.path.exists(os.environ.get("SSH_AUTH_SOCK", "")) or os.environ.get("FAKE_AGENT_GONE"):
             print("Could not open a connection to your authentication agent.", file=sys.stderr)
             sys.exit(2)
         print("256 SHA256:operatorKeyPrint operator@host (ED25519)")
@@ -1531,6 +1531,16 @@ class LoadKeyTest(unittest.TestCase):
         self.assertNotIn("ssh-agent -k", calls)
         self.assertIn("not stopped", out)
         self.assertFalse((state.parent / "agent" / "agent.pid").exists())
+
+    def test_a_socket_left_behind_with_no_agent_on_it_is_not_killed_either(self):
+        # A reboot leaves the socket file; nothing answers on it (ssh-add -l exits 2).
+        code, out, calls, state = run_with_agent("load-key", "--dir", "{tmp}/agent", "--secret-command", self.SECRET)
+        self.assertEqual(code, 0, out)
+        code, out, calls, _ = run_with_agent("unload-key", "--dir", str(state.parent / "agent"), FAKE_AGENT_GONE="1")
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"ssh-add -l sock={state.parent}/agent/agent.sock", calls)
+        self.assertNotIn("ssh-agent -k", calls)
+        self.assertIn("not stopped", out)
 
 class HostKeyTest(unittest.TestCase):
     def test_only_the_pinned_host_key_is_written(self):

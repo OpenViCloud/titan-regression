@@ -32,8 +32,8 @@ evidence as `[HH:MM:SSZ]` / `$ <command>` / output / `exit=<n>`.
 load-key starts an ssh-agent of its own on <dir>/agent.sock (<dir> mode 0700) and pipes the stdout of the secret command
 (any command that prints the host's private key, e.g. a read from the operators' vault) into `ssh-add -t`, so the key is
 never in a file, an argument or a log; it prints the key's fingerprint and LOAD_KEY=OK (exit 0), or LOAD_KEY=FAIL (exit
-1, agent stopped). unload-key stops that agent. host-key writes <known_hosts> with the host's ed25519 key only when its
-SHA256 fingerprint is the pinned one (HOST_KEY=MATCH, exit 0; HOST_KEY=MISMATCH, exit 3, nothing written). connect
+1, agent stopped). unload-key stops that agent when it still answers on its socket. host-key writes <known_hosts>
+with the host's ed25519 key only when its SHA256 fingerprint is the pinned one (HOST_KEY=MATCH, exit 0; HOST_KEY=MISMATCH, exit 3, nothing written). connect
 --agent then opens the master through that agent instead of the caller's.
 
 <job> is the name run-module.sh gives the job (regression-<module>-<label>). The host command runs through the
