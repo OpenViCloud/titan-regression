@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Typechecks every module as the runner loads it: the module's *.ts and lib/*.ts copied flat into one folder, then
 # `tsc --noEmit --strict`. Playwright strips the types without checking them, so a wrong name or a missing import of a
-# spec otherwise shows only when a release runs it. CI runs this on every push.
+# spec otherwise shows only when a release runs it. CI runs it on each pull request and push to main.
 #
 # Usage:  bash typecheck.sh [module ...]     (no module: every folder with a *.spec.ts)
 # Needs Node and npm; installs typescript, @types/node and the runner's @playwright/test into a temporary folder.
