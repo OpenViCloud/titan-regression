@@ -29,7 +29,7 @@ export function log(line: string): void {
   fs.appendFileSync(`${RESULTS}/site.txt`, stamped + '\n')
 }
 
-// --- commands on the agent's machine: argument arrays, never a shell string ---------------------------------------
+// --- commands on the agent's machine: argument arrays (only SITE-06 pipes install.sh into sh, as the docs do) -----
 
 export type Ran = { code: number, stdout: string, stderr: string }
 

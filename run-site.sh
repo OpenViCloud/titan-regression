@@ -10,7 +10,7 @@
 # Usage:  bash run-site.sh <output dir>
 # Env:    SITE_URL, PORTAL_URL, API_URL, AUTH_URL (prd by default: site/site-env.ts) · SITE_LANDING_SHA (the commit of
 #         OpenViCloud/titan-landing the environment's site image is built from; SITE-03 and SITE-27 fail without it) ·
-#         REGRESSION_GREP (only the tests whose title matches, as the cluster runner) · gh signed in, for SITE-04,
+#         REGRESSION_GREP (only the tests whose title matches, as the cluster runner) · gh signed in, for SITE-04, SITE-06,
 #         SITE-08, SITE-16 and SITE-22.
 # Exit:   Playwright's exit code (also the last line REGRESSION_EXIT=<rc>); 2 no spec or an import not found; 3 npm failed.
 # No `set -x`: the environment may carry tokens (gh's).

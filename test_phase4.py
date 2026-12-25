@@ -1448,6 +1448,9 @@ FAKE_ADD = textwrap.dedent('''\
     with open(state / "calls", "a") as calls:
         calls.write("ssh-add " + " ".join(sys.argv[1:]) + " sock=" + os.environ.get("SSH_AUTH_SOCK", "") + "\\n")
     if "-l" in sys.argv:
+        if not os.path.exists(os.environ.get("SSH_AUTH_SOCK", "")):
+            print("Could not open a connection to your authentication agent.", file=sys.stderr)
+            sys.exit(2)
         print("256 SHA256:operatorKeyPrint operator@host (ED25519)")
         sys.exit(0)
     data = sys.stdin.read()
@@ -1516,6 +1519,18 @@ class LoadKeyTest(unittest.TestCase):
         self.assertIn("ssh-agent -k pid=4242", calls)
         self.assertFalse((state.parent / "agent" / "agent.pid").exists())
 
+
+    def test_a_pid_whose_socket_no_longer_answers_is_not_killed(self):
+        # After a reboot or a crash the pid may be another process of the user's: only an agent that answers on the
+        # socket it was started with is stopped.
+        code, out, calls, state = run_with_agent("load-key", "--dir", "{tmp}/agent", "--secret-command", self.SECRET)
+        self.assertEqual(code, 0, out)
+        (state.parent / "agent" / "agent.sock").unlink()
+        code, out, calls, _ = run_with_agent("unload-key", "--dir", str(state.parent / "agent"))
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("ssh-agent -k", calls)
+        self.assertIn("not stopped", out)
+        self.assertFalse((state.parent / "agent" / "agent.pid").exists())
 
 class HostKeyTest(unittest.TestCase):
     def test_only_the_pinned_host_key_is_written(self):

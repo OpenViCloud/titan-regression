@@ -34,7 +34,7 @@ load-key starts an ssh-agent of its own on <dir>/agent.sock (<dir> mode 0700) an
 never in a file, an argument or a log; it prints the key's fingerprint and LOAD_KEY=OK (exit 0), or LOAD_KEY=FAIL (exit
 1, agent stopped). unload-key stops that agent. host-key writes <known_hosts> with the host's ed25519 key only when its
 SHA256 fingerprint is the pinned one (HOST_KEY=MATCH, exit 0; HOST_KEY=MISMATCH, exit 3, nothing written). connect
---agent then opens the master with that agent alone.
+--agent then opens the master through that agent instead of the caller's.
 
 <job> is the name run-module.sh gives the job (regression-<module>-<label>). The host command runs through the
 ControlMaster socket with stdin closed and BatchMode on, and only when `ssh -O check` finds the master (else exit 2: no
@@ -306,9 +306,17 @@ def stop_agent(directory):
         return
     with open(pid_file, encoding="utf-8") as fh:
         pid = fh.read().strip()
-    out = subprocess.run(["ssh-agent", "-k"], env=agent_env(os.path.join(directory, "agent.sock"), pid),
-                         capture_output=True, text=True, stdin=subprocess.DEVNULL)
-    print(f"agent pid {pid} stopped (exit {out.returncode})")
+    sock = os.path.join(directory, "agent.sock")
+    # After a reboot or a crash the pid may be another process of the user's: ssh-agent -k kills whatever the pid is,
+    # so only an agent that still answers on its own socket is stopped (ssh-add -l: 2 = no agent there).
+    alive = os.path.exists(sock) and subprocess.run(
+        ["ssh-add", "-l"], env=agent_env(sock), capture_output=True, stdin=subprocess.DEVNULL).returncode != 2
+    if alive:
+        out = subprocess.run(["ssh-agent", "-k"], env=agent_env(sock, pid), capture_output=True, text=True,
+                             stdin=subprocess.DEVNULL)
+        print(f"agent pid {pid} stopped (exit {out.returncode})")
+    else:
+        print(f"agent pid {pid} not stopped: nothing answers on {sock}")
     os.remove(pid_file)
 
 

@@ -8,7 +8,8 @@ import {
 
 // Cases SITE-04, SITE-06, SITE-08, SITE-12, SITE-16 and SITE-22 of plan.md: what a customer downloads or reads on
 // GitHub, measured with the agent's own tools (curl, shasum, gpg, gh, go, unzip, terraform, tofu). Every file goes to a
-// temporary folder removed at the end of its case; nothing is installed outside it.
+// temporary folder removed at the end of its case; nothing is installed outside it (go install of SITE-08 still fills
+// the user's Go module and build caches).
 
 const KEY_ID = RELEASE_FINGERPRINT.slice(-16)
 const PROVIDER_REPO = 'OpenViCloud/terraform-provider-openvicloud'
