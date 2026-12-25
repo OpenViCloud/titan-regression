@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process'
 import * as fs from 'node:fs'
 import { closeSessions, useBrowser } from './auth'
 import { API, RESULTS, bodyOf, call, expectStatus, log, newKey, startLog } from './api'
-import { RUN, envOf } from './fixtures'
+import { RUN, envOf, listNetworks } from './fixtures'
 import { cleanUp } from './clean-up'
 import { newSecret } from './token'
 
@@ -24,6 +24,16 @@ test.beforeAll(async ({ browser }) => {
   test.setTimeout(20 * 60_000)
   startLog('terraform-provider')
   useBrowser(browser)
+  // The tests create networks of their own: an rg-* network (a run network or a module's, which network-lifecycle and
+  // cleanup should have removed) or a tfacc-* one (a red run's) can leave no room under beta-user's network cap, and the
+  // run then fails as NETWORK_QUOTA_EXCEEDED far from its cause. Stop before the token is made: run cleanup first.
+  // Only a network that still counts against the cap stops it (OpenViCloud/titan-control-plane:
+  // Titan.Infrastructure/Repositories/NetworkRepository.cs, CountActiveByTenantAsync).
+  const freeOfTheCap = ['Deleting', 'Deleted', 'NotFound', 'Failed']
+  const left = (await listNetworks()).filter((n) => !freeOfTheCap.includes(n.status))
+    .map((n) => `${n.name} ${n.status}`).filter((n) => /^(rg|tfacc)-/.test(n))
+  log(`networks left at start [${left.join(',')}]`)
+  expect(left, 'no rg-* or tfacc-* network before the acceptance tests: run the cleanup module first').toEqual([])
   const created = await call('tenant', 'POST', '/v1/tenant/api-tokens', { name: `rg-tok-tfp-${RUN}`, token: secret, expiresInDays: 30 }, newKey())
   expectStatus(created, 201)
   tokenId = bodyOf(created).apiTokenId

@@ -2,7 +2,7 @@
 
 Bộ spec regression **bền** của OpenViCloud: mọi hành vi còn đúng ở release sau có một case trong [`plan.md`](plan.md) và một spec ở đây. Quy trình (ai thêm case, ai viết spec, chạy thế nào) sống ở repo `OpenViCloud/titan-ops` (private): `iteration:enhance-regression-plan` thêm case của story vào `plan.md` sau mỗi lần deploy dev; `release:regression-dev` và `release:regression-prd` (skill của titan-ops) viết spec cho case chưa có spec rồi chạy, ở sha `release-plan.md` ghim: module Dev = `yes` trên cụm dev trước khi có candidate, phần còn lại trên prd sau deploy; hai lượt cộng lại mới hết repo này. Bảng module và thứ tự: [README](README.md).
 
-Repo này không có hệ thống nào để chạy: spec chạy bằng runner `titan-regression` (lane B: `titan-regression-b`) trong cụm (manifest ở `OpenViCloud/titan-local-cluster:base/regression-runner/`), không trên máy agent. CI chỉ chạy test của tooling (`selftest/`, `test_*.py`).
+Repo này không có hệ thống nào để chạy: spec chạy bằng runner `titan-regression` (lane B: `titan-regression-b`) trong cụm (manifest ở `OpenViCloud/titan-local-cluster:base/regression-runner/`), không trên máy agent; ngoại lệ là module `site`, `run-site.sh` chạy nó trên máy agent (SITE-01, SITE-02 cần client mà Cloudflare đặt ở Việt Nam). CI chỉ chạy test của tooling (`selftest/`, `test_*.py`) và typecheck mọi module (`typecheck.sh`).
 
 ## Cây thư mục
 
@@ -14,9 +14,12 @@ Repo này không có hệ thống nào để chạy: spec chạy bằng runner `
 │                   #   kubeconfig là tham số đầu (prd hay dev), $REGRESSION_CRONJOB chọn CronJob của lane (mặc định
 │                   #   titan-regression), $REGRESSION_LANE (a, b; mặc định sequential) là nhãn ở dòng đầu log pod, ConfigMap spec riêng mỗi job (titan-regression-specs-<job>),
 │                   #   cli và terraform-provider: chép binary khi BINARY_WAIT;
+│                   #   $REGRESSION_GREP: chỉ test có tên khớp biểu thức chạy (runner truyền `--grep`);
 │                   #   output runner vào thư mục làm việc (không commit), log control-plane + incus-worker (+ incus-worker-inventory nơi có)
 │                   #   vào thư mục log, in `runner: … blob=<id>`; chép ảnh UI case (results/*.png) vào thư mục log
 │                   #   rồi chạy check-screenshots.py
+├── run-site.sh      # module site trên máy agent: chép site/*.ts + lib/ nó import vào <out>/work, cài @playwright/test, chạy như runner
+│                   #   ($REGRESSION_GREP như runner), ghi <out>/runner.log, chép ảnh, chạy check-screenshots.py
 ├── check-screenshots.py  # UI case (test lái trình duyệt) phải gọi screenshot vào ${RESULTS}/<ID>-; với runner.log:
 │                   #   UI case ✓ phải có <ID>-*.png — python3 check-screenshots.py <module>
 ├── count-cases.py   # đếm ID của plan.md với dòng ✓/✘/- của các runner.log (mở rộng dải X-01..03)
@@ -28,8 +31,9 @@ Repo này không có hệ thống nào để chạy: spec chạy bằng runner `
 ├── lanes.json       # module nào chạy ở lane nào, lane chờ nhau ở đâu
 ├── lanes-dev.json, lanes-dev-sequential.json  # cùng thứ cho cụm dev: hai lane / một lane, chỉ module có Dev = yes, max_pods 1
 ├── patch-job.py     # trỏ volume `specs` của một job vào ConfigMap riêng của nó, thêm env `--env NAME=VALUE` (run-module.sh dùng)
-├── phase4.py        # phía agent của Phase 4 (phase4/) và của hold ở `cli/edge`, `backup/command-wait`, `backup/config-again`, `backup/restore`: keys, connect, wait, go/skip, host, step, cli10, bak20, bak22, bak28, bak36, vm35, sample, disconnect — README §Phase 4
+├── phase4.py        # phía agent của Phase 4 (phase4/) và của hold ở `cli/edge`, `backup/command-wait`, `backup/config-again`, `backup/restore`: keys, load-key, unload-key, host-key, connect, wait, go/skip, host, step, cli10, bak20, bak22, bak28, bak36, vm35, sample, disconnect — README §Phase 4
 ├── phase4_steps.py  # lệnh host của từng HOLD của phase4/ cho `phase4.py step` (bước nào ghi host: WRITES)
+├── typecheck.sh     # tsc --noEmit --strict từng module cùng lib/, chép phẳng như runner nạp (CI chạy)
 ├── test_*.py        # test của các script trên — python3 test_count_cases.py …
 ├── selftest/        # test của lib không cần Playwright; ngoài lib/ vì runner chép mọi file của lib/ vào e2e/ và `testMatch`
 │                   #   mặc định của Playwright chạy cả *.test.ts — node --test 'selftest/*.test.ts' (Node ≥ 22.18 tự bỏ phần
@@ -43,7 +47,8 @@ Repo này không có hệ thống nào để chạy: spec chạy bằng runner `
 │   ├── token.ts     #   newSecret(): bí mật token API ovc_…; callWithToken(): gọi API bằng token thay JWT
 │   ├── portal-config.ts  # topUpEnabledOf(PORTAL): đọc <portal>/config.json một lần; đọc không được ⇒ ném (case đỏ, không N/A)
 │   ├── meter.ts     #   meterTickMs(METER_INTERVAL_MINUTES): một tick meter của env (trống ⇒ 10 phút, mặc định của control plane); sai hình ⇒ ném
-│   ├── billing-rows.ts  # billingRowsDiff(expected, shown): hàng Billing so với perVm như multiset (tên, số tiền); không import: selftest chạy được
+│   ├── billing-rows.ts  # billingRowsDiff(expected, shown): hàng Billing so với perVm hay perFunction như multiset (tên, số tiền); không import: selftest chạy được
+│   ├── json-diff.ts #   jsonDifferences(cli, api, skip): JSON của lệnh CLI so với route (CLI-43), mảng như multiset, `[*]` trong skip; không import
 │   ├── host-hold.ts #   hold(step, facts): log HOLD, chờ go-<step>/skip-<step> của Phase 4
 │   ├── incus-names.ts  # incusName(prefix, id), projectOf(tenantId), phase4Key('V'|'U') đọc PHASE4_KEY_* (không import: selftest chạy được)
 │   └── local-proxy.ts  # tự bật khi URL là *.localhost (cụm dev `local`: issuer Keycloak mang cổng 8080)

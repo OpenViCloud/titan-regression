@@ -76,7 +76,7 @@ async function sendAs(role: 'tenant' | 'admin', method: string, path: string, bo
   if (body !== undefined) {
     headers['Content-Type'] = 'application/json'
   }
-  const text = body === undefined || typeof body === 'string' ? body : JSON.stringify(body)
+  const text = typeof body === 'string' ? body : body === undefined ? undefined : JSON.stringify(body)
   return send(method, path, { ...headers, ...extra }, text)
 }
 
@@ -469,7 +469,8 @@ test.describe('hostile-input', () => {
       }
     }
     const payment = '{"id":1,"transferAmount":1000000,"content":"x"}'
-    for (const [label, headers] of Object.entries({ 'no key': {}, 'SQL as the key': { Authorization: `Apikey ' OR '1'='1` }, "a customer's token": await headersOf('tenant') })) {
+    const callers: Record<string, Record<string, string>> = { 'no key': {}, 'SQL as the key': { Authorization: `Apikey ' OR '1'='1` }, "a customer's token": await headersOf('tenant') }
+    for (const [label, headers] of Object.entries(callers)) {
       findings.check(`payment webhook, ${label}`, await send('POST', '/internal/payments/sepay/webhook',
         { 'Content-Type': 'application/json', ...headers }, payment), [401, 403, 404])
     }

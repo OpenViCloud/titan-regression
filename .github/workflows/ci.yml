@@ -1,7 +1,8 @@
 name: CI
 
-# Tests of the suite's tooling only: the lib helpers that run without Playwright (selftest/) and the report and
-# log scripts. The specs themselves need a running environment and run in the cluster's runner, not here.
+# Tests of the suite's tooling: the lib helpers that run without Playwright (selftest/), the report and log scripts,
+# and a typecheck of every module. The specs themselves need a running environment and run in the cluster's runner,
+# not here.
 on:
   push:
     branches: [main]
@@ -33,6 +34,9 @@ jobs:
       - name: Selftest (lib helpers)
         run: node --test 'selftest/*.test.ts'
 
+      - name: Typecheck (each module with lib/, as the runner loads it)
+        run: bash typecheck.sh
+
       - name: count-cases.py
         run: python3 test_count_cases.py
 
@@ -50,6 +54,9 @@ jobs:
 
       - name: run-module.sh
         run: python3 test_run_module.py
+
+      - name: run-site.sh
+        run: python3 test_run_site.py
 
       - name: phase4.py
         run: python3 test_phase4.py

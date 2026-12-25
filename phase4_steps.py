@@ -14,9 +14,10 @@ from collections import namedtuple
 # record(code, output) -> {name: value} kept for later commands and steps (None: the read failed); until(code, output,
 # values) ends a command run again every few seconds (timeout in seconds; values: facts, options and recorded);
 # when(recorded) -> None to run it, else why it is skipped; write: the command changes the host (a failed one means the
-# step did not happen, so phase4.py step leaves the answer to the agent).
-Cmd = namedtuple("Cmd", "text outside record until timeout when write",
-                 defaults=(False, None, None, None, None, False))
+# step did not happen, so phase4.py step leaves the answer to the agent); here: on this machine on every environment (an
+# ssh whose ProxyCommand reaches the host through the ControlMaster: the private keys never leave this machine).
+Cmd = namedtuple("Cmd", "text outside record until timeout when write here",
+                 defaults=(False, None, None, None, None, False, False))
 
 P = "--project {project}"
 AUTHORIZED_KEYS = "sudo incus exec " + P + " {vm} -- sh -c 'wc -l < /home/ubuntu/.ssh/authorized_keys; uptime -s'"
@@ -83,14 +84,25 @@ def vm24_restart(f, o):
         return code == 0 and last_line(output) not in ("", recorded.get("vm24Boot"))
 
     keys = "sudo incus exec " + P + " {vm} -- grep -c '{K}' /home/ubuntu/.ssh/authorized_keys"
+    # The guest's own sshd, reached through its agent (`incus exec … nc`): a key the run saved (V), the key userData
+    # added (U), a key never saved (X, refused).
+    login = ("ssh -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=accept-new "
+             "-o UserKnownHostsFile={guestKnownHosts} "
+             "-o 'ProxyCommand=ssh -S {control} -o ControlMaster=no -o BatchMode=yes {target} "
+             "sudo incus exec " + P + " {vm} -- nc 127.0.0.1 22' -i {keys}/{key} ubuntu@{vm} whoami")
     return [
         Cmd(AUTHORIZED_KEYS, record=boot),
+        Cmd("sudo incus exec " + P + " {vm} -- sh -c 'wc -l < /etc/ssh/openvicloud/ubuntu'"),
+        *[Cmd("echo login " + k + "; " + login.replace("{key}", k), here=True) for k in ("v", "u", "x")],
         Cmd("sudo incus restart " + P + " {vm}", write=True),
         # the guest agent answers again some time after the restart; uptime -s then names the new boot
         Cmd(AUTHORIZED_KEYS, until=back, timeout=o.get("restartTimeout", 600)),
         *[Cmd("echo key " + k.lower() + "; " + keys.replace("{K}", "{" + k + "}")) for k in ("V", "U", "X")],
         Cmd("sudo incus exec " + P + " {vm} -- sh -c 'wc -l < /etc/ssh/openvicloud/ubuntu; "
             "grep -c {V} /etc/ssh/openvicloud/ubuntu'"),
+        # sshd starts after the agent: V again until it logs in
+        Cmd("echo login v; " + login.replace("{key}", "v"), here=True, until=lambda code, output, values: code == 0,
+            timeout=o.get("restartTimeout", 600)),
     ]
 
 

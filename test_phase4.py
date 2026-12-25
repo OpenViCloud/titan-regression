@@ -176,7 +176,9 @@ def run(*args, **env_extra):
         (bin_dir / name).write_text(text)
         (bin_dir / name).chmod(0o755)
     env = {k: v for k, v in os.environ.items() if not k.startswith("FAKE_")}
-    env.update(PATH=f"{bin_dir}:{os.environ['PATH']}", FAKE_STATE=str(state), PHASE4_POLL_SECONDS="0", **env_extra)
+    extra = env_extra.pop("FAKE_EXTRA_PATH", "")
+    env.update(PATH=":".join(filter(None, [extra, str(bin_dir), os.environ["PATH"]])), FAKE_STATE=str(state),
+               PHASE4_POLL_SECONDS="0", **env_extra)
     args = [a.replace("{tmp}", str(tmp)) for a in args]
     result = subprocess.run([sys.executable, str(HERE / "phase4.py"), *args], env=env, capture_output=True, text=True,
                             timeout=60, stdin=subprocess.DEVNULL)
@@ -302,7 +304,8 @@ class StepTableTest(unittest.TestCase):
         spec = (HERE / "phase4" / "phase4-host.spec.ts").read_text()
         facts = {**SETUP_FACTS, "vm": "vmx", "vmSnapshot": "s1", "network": "net-x", "outside": [], "host": [],
                  "alias": "tpl-1", "snapshot": "s2", "ruleId": "r1", "direction": "ingress", "obs05Target": "fp1",
-                 "env": "release", "api": "https://api", "keys": "/k", "guestKnownHosts": "/kh"}
+                 "env": "release", "api": "https://api", "keys": "/k", "guestKnownHosts": "/kh",
+                 "control": "/ctl", "target": "debian@host"}
         for step, commands in phase4.phase4_steps.STEPS.items():
             for cmd in commands(facts, facts):
                 with self.subTest(step=step, command=cmd.text):
@@ -369,6 +372,7 @@ class StepTest(unittest.TestCase):
         guest = {"uptime -s": [["1\n2026-11-19 09:00:00", 0], ["", 255], ["1\n2026-11-19 09:00:00", 0],
                                ["1\n2026-11-19 10:05:00", 0]]}
         code, out, calls, state = run("step", "vm24-restart", *KUBE, *SSH, "--log", "{tmp}/w.log", "--state", "{tmp}/phase4-state.json", "--keys", str(keys),
+                                      "--guest-known-hosts", "{tmp}/guest_known_hosts",
                                       FAKE_LOG_0=hold_line("vm24-restart", {"vm": "vma", "project": "t-1"}),
                                       FAKE_GUEST=json.dumps(guest), **self.go_log("vm24-restart"))
         self.assertEqual(code, 0, out)
@@ -376,6 +380,47 @@ class StepTest(unittest.TestCase):
         self.assertLess(calls.index("sudo incus restart --project t-1 vma"), calls.rindex("uptime -s"))
         self.assertIn("grep -c 'AAAAC3xbody' /home/ubuntu/.ssh/authorized_keys", calls)
         self.assertIn("grep -c AAAAC3vbody /etc/ssh/openvicloud/ubuntu", calls)
+
+    def test_vm24_restart_logs_in_with_the_keys_through_the_guest_agent_from_this_machine(self):
+        keys = pathlib.Path(tempfile.mkdtemp())
+        for k in "vux":
+            (keys / f"{k}.pub").write_text(f"ssh-ed25519 AAAAC3{k}body rg-p4-{k}\n")
+        guest = {"uptime -s": [["1\n2026-11-19 09:00:00", 0], ["1\n2026-11-19 10:05:00", 0]],
+                 "/etc/ssh/openvicloud/ubuntu'": [["1", 0]]}
+        code, out, calls, state = run("step", "vm24-restart", *KUBE, *SSH, "--log", "{tmp}/w.log", "--state",
+                                      "{tmp}/phase4-state.json", "--keys", str(keys),
+                                      "--guest-known-hosts", "{tmp}/guest_known_hosts",
+                                      FAKE_LOG_0=hold_line("vm24-restart", {"vm": "vma", "project": "t-1"}),
+                                      FAKE_GUEST=json.dumps(guest), **self.go_log("vm24-restart"))
+        self.assertEqual(code, 0, out)
+        lines = calls.splitlines()
+        logins = [i for i, line in enumerate(lines) if line.startswith("ssh ") and line.endswith("ubuntu@vma whoami")]
+        keys_used = [re.search(r"-i \S+/(\w) ", lines[i]).group(1) for i in logins]
+        restart = next(i for i, line in enumerate(lines) if "sudo incus restart --project t-1 vma" in line)
+        # V, U and the unsaved X before the restart, V once more after it.
+        self.assertEqual(keys_used, ["v", "u", "x", "v"])
+        self.assertEqual(sum(i < restart for i in logins), 3)
+        lines_before = next(i for i, line in enumerate(lines) if "wc -l < /etc/ssh/openvicloud/ubuntu'" in line)
+        self.assertLess(lines_before, restart)
+        for i in logins:
+            self.assertIn("IdentitiesOnly=yes", lines[i])
+            self.assertIn("UserKnownHostsFile=", lines[i])
+            # The guest's sshd is reached through its agent on the host, over the ControlMaster: never a new connection
+            # to the host, and the private key stays on this machine.
+            self.assertRegex(lines[i], r"ProxyCommand=ssh -S \S+/ctl -o ControlMaster=no -o BatchMode=yes debian@host "
+                                       r"sudo incus exec --project t-1 vma -- nc 127\.0\.0\.1 22")
+        self.assertIn("(this machine) echo login v; ssh ", (state.parent / "w.log").read_text())
+
+    def test_vm24_restart_wants_the_guest_known_hosts_file(self):
+        keys = pathlib.Path(tempfile.mkdtemp())
+        for k in "vux":
+            (keys / f"{k}.pub").write_text(f"ssh-ed25519 AAAAC3{k}body rg-p4-{k}\n")
+        code, out, calls, state = run("step", "vm24-restart", *KUBE, *SSH, "--log", "{tmp}/w.log", "--state",
+                                      "{tmp}/phase4-state.json", "--keys", str(keys),
+                                      FAKE_LOG_0=hold_line("vm24-restart", {"vm": "vma", "project": "t-1"}))
+        self.assertEqual(code, 2, out)
+        self.assertIn("needs guestKnownHosts", out)
+        self.assertNotIn("incus", calls)
 
     def test_obs05_after_sync_deletes_the_recorded_image_only_when_the_alias_moved(self):
         tmp = pathlib.Path(tempfile.mkdtemp())
@@ -456,7 +501,7 @@ class StepTest(unittest.TestCase):
 
     def test_a_step_reading_the_keys_runs_nothing_without_keys(self):
         code, out, calls, state = run("step", "vm24-restart", *KUBE, *SSH, "--log", "{tmp}/w.log", "--state",
-                                      "{tmp}/phase4-state.json",
+                                      "{tmp}/phase4-state.json", "--guest-known-hosts", "{tmp}/guest_known_hosts",
                                       FAKE_LOG_0=hold_line("vm24-restart", {"vm": "vma", "project": "t-1"}))
         self.assertEqual(code, 2, out)
         self.assertIn("needs --keys", out)
@@ -1360,11 +1405,161 @@ class ConnectTest(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertRegex(calls, r"ssh -F \S+/ssh.config -M -N -f -S ")
 
+    def test_connect_with_an_agent_uses_only_that_agent(self):
+        code, out, calls, state = run("connect", *SSH, "--known-hosts", "{tmp}/known_hosts", "--agent", "{tmp}/a.sock")
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"-o IdentityAgent={state.parent}/a.sock -o BatchMode=yes debian@host", calls)
+
     def test_disconnect_closes_the_master(self):
         code, out, calls, state = run("disconnect", *SSH)
         self.assertEqual(code, 0, out)
         self.assertIn(f"ssh -S {state.parent}/ctl -O exit debian@host", calls)
 
+
+
+# A host key and its SHA256 fingerprint as ssh-keygen -l prints it.
+def ed25519_blob(seed):
+    import base64
+    return base64.b64encode(b"\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20" + bytes([seed] * 32)).decode()
+
+
+HOST_KEY, OTHER_HOST_KEY = ed25519_blob(1), ed25519_blob(2)
+HOST_KEY_FP = "SHA256:" + __import__("base64").b64encode(
+    __import__("hashlib").sha256(__import__("base64").b64decode(HOST_KEY)).digest()).decode().rstrip("=")
+# ssh-agent prints the sh lines of its socket and pid; ssh-add reads the key from stdin into FAKE_STATE/added (count of
+# bytes only: the test never keeps a key) and lists it; ssh-keyscan prints FAKE_KEYSCAN.
+FAKE_AGENT = textwrap.dedent('''\
+    #!/usr/bin/env python3
+    import os, pathlib, sys
+    state = pathlib.Path(os.environ["FAKE_STATE"])
+    with open(state / "calls", "a") as calls:
+        calls.write("ssh-agent " + " ".join(sys.argv[1:]) + " pid=" + os.environ.get("SSH_AGENT_PID", "") + "\\n")
+    if "-k" in sys.argv:
+        print("echo Agent pid " + os.environ["SSH_AGENT_PID"] + " killed;")
+        sys.exit(0)
+    sock = sys.argv[sys.argv.index("-a") + 1]
+    pathlib.Path(sock).write_text("")
+    print(f"SSH_AUTH_SOCK={sock}; export SSH_AUTH_SOCK;\\nSSH_AGENT_PID=4242; export SSH_AGENT_PID;\\necho Agent pid 4242;")
+''')
+FAKE_ADD = textwrap.dedent('''\
+    #!/usr/bin/env python3
+    import os, pathlib, sys
+    state = pathlib.Path(os.environ["FAKE_STATE"])
+    with open(state / "calls", "a") as calls:
+        calls.write("ssh-add " + " ".join(sys.argv[1:]) + " sock=" + os.environ.get("SSH_AUTH_SOCK", "") + "\\n")
+    if "-l" in sys.argv:
+        if not os.path.exists(os.environ.get("SSH_AUTH_SOCK", "")) or os.environ.get("FAKE_AGENT_GONE"):
+            print("Could not open a connection to your authentication agent.", file=sys.stderr)
+            sys.exit(2)
+        print("256 SHA256:operatorKeyPrint operator@host (ED25519)")
+        sys.exit(0)
+    data = sys.stdin.read()
+    (state / "added").write_text(str(len(data)))
+    if "PRIVATE KEY" not in data:
+        print("Error loading key \\"(stdin)\\": invalid format", file=sys.stderr)
+        sys.exit(1)
+    print("Identity added: (stdin) (operator@host)", file=sys.stderr)
+''')
+FAKE_KEYSCAN = textwrap.dedent('''\
+    #!/usr/bin/env python3
+    import os, pathlib, sys
+    state = pathlib.Path(os.environ["FAKE_STATE"])
+    with open(state / "calls", "a") as calls:
+        calls.write("ssh-keyscan " + " ".join(sys.argv[1:]) + "\\n")
+    print(os.environ.get("FAKE_KEYSCAN", ""))
+''')
+
+
+def run_with_agent(*args, **env_extra):
+    """run() with the fake ssh-agent, ssh-add and ssh-keyscan on PATH as well."""
+    tools = pathlib.Path(tempfile.mkdtemp(prefix="phase4-tools-"))
+    for name, text in (("ssh-agent", FAKE_AGENT), ("ssh-add", FAKE_ADD), ("ssh-keyscan", FAKE_KEYSCAN)):
+        (tools / name).write_text(text)
+        (tools / name).chmod(0o755)
+    return run(*args, FAKE_EXTRA_PATH=str(tools), **env_extra)
+
+
+class LoadKeyTest(unittest.TestCase):
+    SECRET = "printf '%s\\n' '-----BEGIN OPENSSH PRIVATE KEY-----' 'b3BlbnNzaC1rZXk' '-----END OPENSSH PRIVATE KEY-----'"
+
+    def test_the_key_goes_from_the_command_into_a_private_agent_never_into_a_file_or_the_output(self):
+        code, out, calls, state = run_with_agent("load-key", "--dir", "{tmp}/agent", "--secret-command", self.SECRET,
+                                                 "--hours", "2")
+        self.assertEqual(code, 0, out)
+        agent_dir = state.parent / "agent"
+        self.assertEqual(agent_dir.stat().st_mode & 0o777, 0o700)
+        self.assertIn(f"ssh-agent -a {agent_dir}/agent.sock -t 7200 pid=", calls)
+        self.assertIn(f"ssh-add -t 7200 - sock={agent_dir}/agent.sock", calls)
+        self.assertGreater(int((state / "added").read_text()), 0)
+        self.assertNotIn("b3BlbnNzaC1rZXk", out + calls)
+        for f in agent_dir.iterdir():
+            self.assertNotIn("PRIVATE", f.read_text() if f.is_file() else "")
+        self.assertIn("SHA256:operatorKeyPrint", out)
+        self.assertIn(f"LOAD_KEY=OK agent={agent_dir}/agent.sock", out)
+        self.assertEqual((agent_dir / "agent.pid").read_text().strip(), "4242")
+
+    def test_a_secret_command_that_fails_loads_nothing_and_stops_the_agent(self):
+        code, out, calls, state = run_with_agent("load-key", "--dir", "{tmp}/agent", "--secret-command", "exit 3")
+        self.assertEqual(code, 1, out)
+        self.assertIn("LOAD_KEY=FAIL", out)
+        self.assertIn("ssh-agent -k pid=4242", calls)
+
+    def test_what_is_not_a_key_is_refused_and_the_agent_stopped(self):
+        code, out, calls, state = run_with_agent("load-key", "--dir", "{tmp}/agent", "--secret-command", "echo hello")
+        self.assertEqual(code, 1, out)
+        self.assertIn("LOAD_KEY=FAIL", out)
+        self.assertNotIn("hello", out)
+        self.assertIn("ssh-agent -k pid=4242", calls)
+
+    def test_unload_key_stops_the_agent_it_started(self):
+        code, out, calls, state = run_with_agent("load-key", "--dir", "{tmp}/agent", "--secret-command", self.SECRET)
+        self.assertEqual(code, 0, out)
+        code, out, calls, _ = run_with_agent("unload-key", "--dir", str(state.parent / "agent"))
+        self.assertEqual(code, 0, out)
+        self.assertIn("ssh-agent -k pid=4242", calls)
+        self.assertFalse((state.parent / "agent" / "agent.pid").exists())
+
+
+    def test_a_pid_whose_socket_no_longer_answers_is_not_killed(self):
+        # After a reboot or a crash the pid may be another process of the user's: only an agent that answers on the
+        # socket it was started with is stopped.
+        code, out, calls, state = run_with_agent("load-key", "--dir", "{tmp}/agent", "--secret-command", self.SECRET)
+        self.assertEqual(code, 0, out)
+        (state.parent / "agent" / "agent.sock").unlink()
+        code, out, calls, _ = run_with_agent("unload-key", "--dir", str(state.parent / "agent"))
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("ssh-agent -k", calls)
+        self.assertIn("not stopped", out)
+        self.assertFalse((state.parent / "agent" / "agent.pid").exists())
+
+    def test_a_socket_left_behind_with_no_agent_on_it_is_not_killed_either(self):
+        # A reboot leaves the socket file; nothing answers on it (ssh-add -l exits 2).
+        code, out, calls, state = run_with_agent("load-key", "--dir", "{tmp}/agent", "--secret-command", self.SECRET)
+        self.assertEqual(code, 0, out)
+        code, out, calls, _ = run_with_agent("unload-key", "--dir", str(state.parent / "agent"), FAKE_AGENT_GONE="1")
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"ssh-add -l sock={state.parent}/agent/agent.sock", calls)
+        self.assertNotIn("ssh-agent -k", calls)
+        self.assertIn("not stopped", out)
+        self.assertFalse((state.parent / "agent" / "agent.pid").exists())
+
+class HostKeyTest(unittest.TestCase):
+    def test_only_the_pinned_host_key_is_written(self):
+        scan = f"host ssh-ed25519 {HOST_KEY}\nhost ssh-ed25519 {OTHER_HOST_KEY}"
+        code, out, calls, state = run_with_agent("host-key", "--target", "debian@host", "--fingerprint", HOST_KEY_FP,
+                                                 "--out", "{tmp}/known_hosts", FAKE_KEYSCAN=scan)
+        self.assertEqual(code, 0, out)
+        self.assertIn("ssh-keyscan -t ed25519 host", calls)
+        self.assertEqual((state.parent / "known_hosts").read_text(), f"host ssh-ed25519 {HOST_KEY}\n")
+        self.assertIn("HOST_KEY=MATCH", out)
+
+    def test_a_host_key_that_is_not_the_pinned_one_writes_nothing(self):
+        code, out, calls, state = run_with_agent("host-key", "--target", "host", "--fingerprint", "SHA256:pinned",
+                                                 "--out", "{tmp}/known_hosts",
+                                                 FAKE_KEYSCAN=f"host ssh-ed25519 {HOST_KEY}")
+        self.assertEqual(code, 3, out)
+        self.assertIn(f"HOST_KEY=MISMATCH got {HOST_KEY_FP} pinned SHA256:pinned", out)
+        self.assertFalse((state.parent / "known_hosts").exists())
 
 P = "?project=t-1"
 SAMPLE_QUERIES = {
