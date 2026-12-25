@@ -1541,6 +1541,7 @@ class LoadKeyTest(unittest.TestCase):
         self.assertIn(f"ssh-add -l sock={state.parent}/agent/agent.sock", calls)
         self.assertNotIn("ssh-agent -k", calls)
         self.assertIn("not stopped", out)
+        self.assertFalse((state.parent / "agent" / "agent.pid").exists())
 
 class HostKeyTest(unittest.TestCase):
     def test_only_the_pinned_host_key_is_written(self):
