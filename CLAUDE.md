@@ -2,7 +2,7 @@
 
 Bộ spec regression **bền** của OpenViCloud: mọi hành vi còn đúng ở release sau có một case trong [`plan.md`](plan.md) và một spec ở đây. Quy trình (ai thêm case, ai viết spec, chạy thế nào) sống ở repo `OpenViCloud/titan-ops` (private): `iteration:enhance-regression-plan` thêm case của story vào `plan.md` sau mỗi lần deploy dev; `release:regression-dev` và `release:regression-prd` (skill của titan-ops) viết spec cho case chưa có spec rồi chạy, ở sha `release-plan.md` ghim: module Dev = `yes` trên cụm dev trước khi có candidate, phần còn lại trên prd sau deploy; hai lượt cộng lại mới hết repo này. Bảng module và thứ tự: [README](README.md).
 
-Repo này không có hệ thống nào để chạy: spec chạy bằng runner `titan-regression` (lane B: `titan-regression-b`) trong cụm (manifest ở `OpenViCloud/titan-local-cluster:base/regression-runner/`), không trên máy agent; ngoại lệ là module `site`, `run-site.sh` chạy nó trên máy agent (SITE-01, SITE-02 cần client mà Cloudflare đặt ở Việt Nam). CI chỉ chạy test của tooling (`selftest/`, `test_*.py`) và typecheck mọi module (`typecheck.sh`).
+Repo này không có hệ thống nào để chạy: spec chạy bằng runner `titan-regression` (lane B: `titan-regression-b`) trong cụm (manifest ở `OpenViCloud/titan-local-cluster:base/regression-runner/`), không trên máy agent; ngoại lệ là module `site`, `run-site.sh` chạy nó trên máy agent (SITE-01, SITE-02 cần client mà Cloudflare đặt ở Việt Nam). CI chỉ chạy test của tooling (`selftest/`, `test_*.py`, `scan/test_gate.py`), typecheck mọi module (`typecheck.sh`) và phép quét lỗ hổng dùng chung của mọi repo code (`vulnerability-scan.yml`, `titan-ops architecture/dependency-scan.md#scan-gate`).
 
 ## Cây thư mục
 
