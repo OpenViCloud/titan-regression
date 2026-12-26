@@ -343,10 +343,10 @@ def cmd_load_key(args):
     added = subprocess.run(["ssh-add", "-t", seconds, "-"], stdin=key_source.stdout, env=agent_env(sock),
                            capture_output=True, text=True)
     key_source.stdout.close()
-    source_code = key_source.wait()
-    if source_code != 0 or added.returncode != 0:
+    key_source_exit = key_source.wait()
+    if key_source_exit != 0 or added.returncode != 0:
         # ssh-add's own words name the input as (stdin) and never print the key.
-        print(f"LOAD_KEY=FAIL secret command exit {source_code}, ssh-add exit {added.returncode}: "
+        print(f"LOAD_KEY=FAIL secret command exit {key_source_exit}, ssh-add exit {added.returncode}: "
               f"{added.stderr.strip().splitlines()[-1] if added.stderr.strip() else ''}")
         stop_agent(args.dir)
         return 1

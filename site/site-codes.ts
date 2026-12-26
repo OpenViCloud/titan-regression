@@ -106,6 +106,7 @@ export function decodeEntities(text: string): string {
 }
 
 // Tags dropped, entities decoded, white space folded.
+// One pass of this pattern leaves no tag; the loop is the form CodeQL (js/incomplete-multi-character-sanitization) accepts.
 export function textOf(html: string): string {
   let text = html
   let before = ''
