@@ -5,6 +5,7 @@ import {
   CLI_RELEASE, RELEASE_FINGERPRINT, RELEASE_KEY_URL, SITE, curl, goArch, goOs, latestTag, log, onPath, removeDir, run,
   runOk, tempDir, versionFields,
 } from './site-env'
+import { escapeRegExp } from './site-codes'
 
 // Cases SITE-04, SITE-06, SITE-08, SITE-12, SITE-16 and SITE-22 of plan.md: what a customer downloads or reads on
 // GitHub, measured with the agent's own tools (curl, shasum, gpg, gh, go, unzip, terraform, tofu). Every file goes to a
@@ -269,7 +270,7 @@ test('SITE-16 the latest provider release: assets, checksums, signature, both re
       expect(installed, `${tool}: a line Installed openvicloud/openvicloud v${v}`).toBeTruthy()
       expect(installed).toContain(KEY_ID)
       const lock = fs.readFileSync(path.join(work, '.terraform.lock.hcl'), 'utf8')
-      expect(lock).toMatch(new RegExp(`^\\s*version\\s*=\\s*"${v.replace(/\./g, '\\.')}"`, 'm'))
+      expect(lock).toMatch(new RegExp(`^\\s*version\\s*=\\s*"${escapeRegExp(v)}"`, 'm'))
     }
   } finally {
     await stopGpgAgent(gpgEnv)

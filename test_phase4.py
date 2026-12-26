@@ -1388,8 +1388,8 @@ class Vm35Test(unittest.TestCase):
     def test_the_shadow_field_and_the_passwd_state_are_read_from_the_ubuntu_line(self):
         self.assertEqual(phase4.shadow_hash("root:*:1::::::\nubuntu:!:20410:0:99999:7:::\n"), "!")
         self.assertIsNone(phase4.shadow_hash("Error: VM agent isn't currently running"))
-        self.assertEqual(phase4.passwd_state("ubuntu P 2026-11-18 0 99999 7 -1"), "P")
-        self.assertIsNone(phase4.passwd_state(""))
+        self.assertEqual(phase4.account_state("ubuntu P 2026-11-18 0 99999 7 -1"), "P")
+        self.assertIsNone(phase4.account_state(""))
 
 
 class ConnectTest(unittest.TestCase):

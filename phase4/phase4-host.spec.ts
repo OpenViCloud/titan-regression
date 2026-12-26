@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test'
-import { randomBytes } from 'node:crypto'
+import { randomInt } from 'node:crypto'
 import * as fs from 'node:fs'
 import { closeSessions, useBrowser } from './auth'
 import { cleanUp } from './clean-up'
@@ -36,10 +36,9 @@ const VM35_HAND_OFF = '/work/vm-35'
 // 12 characters, from letters that need no quoting in a shell or a cloud-init script
 function passwordOf(length: number): string {
   const letters = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789'
-  const bytes = randomBytes(length)
   let password = ''
   for (let i = 0; i < length; i++) {
-    password += letters[bytes[i] % letters.length]
+    password += letters[randomInt(letters.length)]
   }
   return password
 }

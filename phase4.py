@@ -339,14 +339,14 @@ def cmd_load_key(args):
         return 1
     with open(os.path.join(args.dir, "agent.pid"), "w", encoding="utf-8") as fh:
         fh.write(pid.group(1) + "\n")
-    secret = subprocess.Popen(["bash", "-c", args.secret_command], stdout=subprocess.PIPE, stdin=subprocess.DEVNULL)
-    added = subprocess.run(["ssh-add", "-t", seconds, "-"], stdin=secret.stdout, env=agent_env(sock),
+    key_source = subprocess.Popen(["bash", "-c", args.secret_command], stdout=subprocess.PIPE, stdin=subprocess.DEVNULL)
+    added = subprocess.run(["ssh-add", "-t", seconds, "-"], stdin=key_source.stdout, env=agent_env(sock),
                            capture_output=True, text=True)
-    secret.stdout.close()
-    secret_code = secret.wait()
-    if secret_code != 0 or added.returncode != 0:
+    key_source.stdout.close()
+    source_code = key_source.wait()
+    if source_code != 0 or added.returncode != 0:
         # ssh-add's own words name the input as (stdin) and never print the key.
-        print(f"LOAD_KEY=FAIL secret command exit {secret_code}, ssh-add exit {added.returncode}: "
+        print(f"LOAD_KEY=FAIL secret command exit {source_code}, ssh-add exit {added.returncode}: "
               f"{added.stderr.strip().splitlines()[-1] if added.stderr.strip() else ''}")
         stop_agent(args.dir)
         return 1
@@ -460,7 +460,7 @@ def shadow_hash(output):
     return None
 
 
-def passwd_state(output):
+def account_state(output):
     """The second word of `passwd -S ubuntu` (P usable, L locked, NP none), else None."""
     for line in output.splitlines():
         words = line.split()
@@ -515,8 +515,8 @@ def cmd_vm35(args):
         print(f"the pending HOLD is {held[0] if held else 'none'}, not vm35")
         return 2
     facts = held[1]
-    project, vm, without, secret = facts["project"], facts["vm"], facts["vmWithout"], facts["passwordFile"]
-    if not all(INCUS_NAME.match(x) for x in (project, vm, without)) or not HAND_OFF_FILE.match(secret):
+    project, vm, without, hand_off = facts["project"], facts["vm"], facts["vmWithout"], facts["passwordFile"]
+    if not all(INCUS_NAME.match(x) for x in (project, vm, without)) or not HAND_OFF_FILE.match(hand_off):
         print(f"HOLD vm35 facts out of shape: {json.dumps(facts)}")
         return 2
     args.local = False
@@ -542,7 +542,7 @@ def cmd_vm35(args):
     if status is None:
         return not_covered(f"no 'status:' from cloud-init status --wait in {vm} in {args.timeout_minutes:g} minutes")
     hashed = shadow_hash(read(vm, "getent shadow ubuntu"))
-    state = passwd_state(read(vm, "passwd -S ubuntu"))
+    state = account_state(read(vm, "passwd -S ubuntu"))
     vendor = vendor_data(vm)
     locked = shadow_hash(read(without, "getent shadow ubuntu"))
     read(without, "passwd -S ubuntu")
@@ -552,14 +552,14 @@ def cmd_vm35(args):
     expected = None
     salt = CRYPT6.match(hashed or "")
     if salt:
-        out = kube.exec_pod("sh", "-c", POD_HASH, "sh", salt.group(1), secret)
-        log.entry(f"kubectl exec -n {kube.ns} {pod} -- sh -c '{POD_HASH}' sh {salt.group(1)} {secret}",
+        out = kube.exec_pod("sh", "-c", POD_HASH, "sh", salt.group(1), hand_off)
+        log.entry(f"kubectl exec -n {kube.ns} {pod} -- sh -c '{POD_HASH}' sh {salt.group(1)} {hand_off}",
                   out.stdout + out.stderr, out.returncode)
         if out.returncode != 0:
             return not_covered(f"openssl passwd in the pod: exit {out.returncode} {out.stderr.strip()[:200]}")
         expected = out.stdout.strip()
-    out = kube.exec_pod("sh", "-c", POD_GREP, "sh", secret, input=vendor)
-    log.entry(f"kubectl exec -i -n {kube.ns} {pod} -- sh -c '{POD_GREP}' sh {secret} < <cloud-init.vendor-data of {vm}>",
+    out = kube.exec_pod("sh", "-c", POD_GREP, "sh", hand_off, input=vendor)
+    log.entry(f"kubectl exec -i -n {kube.ns} {pod} -- sh -c '{POD_GREP}' sh {hand_off} < <cloud-init.vendor-data of {vm}>",
               out.stdout + out.stderr, out.returncode)
     matches = out.stdout.strip()
     if not matches.isdigit():

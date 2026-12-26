@@ -2,7 +2,7 @@
 
 Bộ spec regression **bền** của OpenViCloud: mọi hành vi còn đúng ở release sau có một case trong [`plan.md`](plan.md) và một spec ở đây. Quy trình (ai thêm case, ai viết spec, chạy thế nào) sống ở repo `OpenViCloud/titan-ops` (private): `iteration:enhance-regression-plan` thêm case của story vào `plan.md` sau mỗi lần deploy dev; `release:regression-dev` và `release:regression-prd` (skill của titan-ops) viết spec cho case chưa có spec rồi chạy, ở sha `release-plan.md` ghim: module Dev = `yes` trên cụm dev trước khi có candidate, phần còn lại trên prd sau deploy; hai lượt cộng lại mới hết repo này. Bảng module và thứ tự: [README](README.md).
 
-Repo này không có hệ thống nào để chạy: spec chạy bằng runner `titan-regression` (lane B: `titan-regression-b`) trong cụm (manifest ở `OpenViCloud/titan-local-cluster:base/regression-runner/`), không trên máy agent; ngoại lệ là module `site`, `run-site.sh` chạy nó trên máy agent (SITE-01, SITE-02 cần client mà Cloudflare đặt ở Việt Nam). CI chỉ chạy test của tooling (`selftest/`, `test_*.py`, `scan/test_gate.py`), typecheck mọi module (`typecheck.sh`) và phép quét lỗ hổng dùng chung của mọi repo code (`vulnerability-scan.yml`, `titan-ops architecture/dependency-scan.md#scan-gate`).
+Repo này không có hệ thống nào để chạy: spec chạy bằng runner `titan-regression` (lane B: `titan-regression-b`) trong cụm (manifest ở `OpenViCloud/titan-local-cluster:base/regression-runner/`), không trên máy agent; ngoại lệ là module `site`, `run-site.sh` chạy nó trên máy agent (SITE-01, SITE-02 cần client mà Cloudflare đặt ở Việt Nam). CI chỉ chạy test của tooling (`selftest/`, `test_*.py`, `scan/test_gate.py`), typecheck mọi module (`typecheck.sh`) và phép quét lỗ hổng dùng chung của các repo code (`vulnerability-scan.yml`, `titan-ops architecture/dependency-scan.md#scan-gate`).
 
 ## Cây thư mục
 
@@ -34,6 +34,8 @@ Repo này không có hệ thống nào để chạy: spec chạy bằng runner `
 ├── phase4.py        # phía agent của Phase 4 (phase4/) và của hold ở `cli/edge`, `backup/command-wait`, `backup/config-again`, `backup/restore`: keys, load-key, unload-key, host-key, connect, wait, go/skip, host, step, cli10, bak20, bak22, bak28, bak36, vm35, sample, disconnect — README §Phase 4
 ├── phase4_steps.py  # lệnh host của từng HOLD của phase4/ cho `phase4.py step` (bước nào ghi host: WRITES)
 ├── typecheck.sh     # tsc --noEmit --strict từng module cùng lib/, chép phẳng như runner nạp (CI chạy)
+├── scan/            # gate.py: điều gì làm phép quét lỗ hổng đỏ, đọc file ngoại lệ của repo gọi; test_gate.py. Workflow dùng chung:
+│                   #   .github/workflows/vulnerability-scan.yml, scan.yml chạy nó ở repo này
 ├── test_*.py        # test của các script trên — python3 test_count_cases.py …
 ├── selftest/        # test của lib không cần Playwright; ngoài lib/ vì runner chép mọi file của lib/ vào e2e/ và `testMatch`
 │                   #   mặc định của Playwright chạy cả *.test.ts — node --test 'selftest/*.test.ts' (Node ≥ 22.18 tự bỏ phần

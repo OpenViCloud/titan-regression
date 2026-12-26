@@ -107,7 +107,13 @@ export function decodeEntities(text: string): string {
 
 // Tags dropped, entities decoded, white space folded.
 export function textOf(html: string): string {
-  return decodeEntities(html.replace(/<[^>]*>/g, '')).replace(/\s+/g, ' ').trim()
+  let text = html
+  let before = ''
+  while (text !== before) {
+    before = text
+    text = text.replace(/<[^>]*>/g, '')
+  }
+  return decodeEntities(text).replace(/\s+/g, ' ').trim()
 }
 
 // The text of every code block of a Starlight page, in page order: the copy button's data-code attribute, where the
@@ -122,6 +128,6 @@ export function sidebarEntries(html: string): { href: string, label: string }[] 
     .map((match) => ({ href: decodeEntities(match[1]), label: textOf(match[2]) }))
 }
 
-function escapeRegExp(text: string): string {
+export function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
