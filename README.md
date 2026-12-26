@@ -27,6 +27,7 @@ which signs in with the test accounts there, so no credential passes through the
 | `phase4.py` | The agent's commands for the Phase 4 module, and for the holds of `cli/edge`, `backup/command-wait` and `backup/config-again` (§Phase 4) |
 | `phase4_steps.py` | The host commands of each HOLD of `phase4/`, run by `phase4.py step` (§Phase 4) |
 | `typecheck.sh` | `tsc --noEmit --strict` of each module with `lib/`, copied flat as the runner loads them |
+| `scan/gate.py`, `.github/workflows/vulnerability-scan.yml` | The vulnerability scan the code repositories call, and what makes it fail; `.github/workflows/scan.yml` runs it here |
 | `selftest/`, `test_*.py` | Tests of the helpers and scripts above |
 | [`CLAUDE.md`](CLAUDE.md) | How specs are written and the assumptions a run on the release environment makes |
 
@@ -171,6 +172,7 @@ python3 test_run_site.py
 python3 test_phase4.py
 python3 test_run_lanes.py
 python3 run-lanes.py --check
+python3 scan/test_gate.py
 ```
 
 ## Modules and order

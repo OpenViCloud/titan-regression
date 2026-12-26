@@ -1,0 +1,29 @@
+name: Scan
+
+# scan/gate.py's tests, then the shared scan on this repository, both read from the commit under test: a pull request
+# that changes the scan runs its own version of it. Every day too: an advisory can name code nobody has touched.
+on:
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: '17 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    name: Gate tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: scan/gate.py
+        run: python3 scan/test_gate.py
+
+  scan:
+    name: Scan
+    uses: ./.github/workflows/vulnerability-scan.yml
+    with:
+      code: '["python", "javascript-typescript"]'
+      gate-ref: ${{ github.sha }}

@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test'
-import { generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto'
+import { generateKeyPairSync, randomBytes, randomInt, randomUUID } from 'node:crypto'
 import * as http from 'node:http'
 import * as https from 'node:https'
 import type { Socket } from 'node:net'
@@ -303,10 +303,9 @@ function expectKeyAdditionFeed(label: string, before: string[], after: string[],
 
 function passwordOf(length: number): string {
   const letters = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789'
-  const bytes = randomBytes(length)
   let password = ''
   for (let i = 0; i < length; i++) {
-    password += letters[bytes[i] % letters.length]
+    password += letters[randomInt(letters.length)]
   }
   return password
 }
