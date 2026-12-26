@@ -49,6 +49,54 @@ function hoursSince(iso: string): number {
   return (Date.now() - Date.parse(iso)) / 3_600_000
 }
 
+// Each case reads what it needs from the API itself, so a case left out of the run by REGRESSION_GREP (as when rerunning
+// the cases a red case skipped) changes nothing here.
+async function backupItems(): Promise<any[]> {
+  return (await get('admin', '/v1/admin/backups')).items as any[]
+}
+
+function postgresOf(items: any[]): any {
+  const postgres = items.filter((i) => i.kind === 'postgres')
+  expect(postgres.length, 'one Postgres item in GET /v1/admin/backups').toBe(1)
+  return postgres[0]
+}
+
+function diskItemsOf(items: any[]): any[] {
+  return items.filter((i) => i.kind !== 'postgres')
+}
+
+type DrillOfToday = { drill: any, notCovered: string | null }
+
+// The element of restoreDrills for this environment's cluster, and why it is not a drill verified today when it is not.
+async function drillOfToday(): Promise<DrillOfToday> {
+  const { clusterId } = await envOf()
+  const backups = await get('admin', '/v1/admin/backups')
+  const drills = backups.restoreDrills as any[] | undefined
+  log(`restoreDrills=${JSON.stringify(drills)}`)
+  expect(Array.isArray(drills), 'restoreDrills in GET /v1/admin/backups').toBe(true)
+  const mine = drills!.filter((d) => d.clusterId === clusterId)
+  expect(mine, `one element for cluster ${clusterId}`).toHaveLength(1)
+  const drill = mine[0]
+  const today = new Date().toISOString().slice(0, 10)
+  if (drill.state === 'none') {
+    return { drill, notCovered: `NOT COVERED: no restore drill of cluster ${clusterId} ended in the last 30 days (RestoreDrill:Enabled off, or no pass saw every disk end)` }
+  }
+  if (drill.state === 'notVerified') {
+    const deletedHeldVm = String(drill.name ?? '').startsWith('rg-bak22-') && String(drill.reason ?? '').includes('is not in project')
+    return {
+      drill,
+      notCovered: deletedHeldVm
+        ? `NOT COVERED: the newest drill named ${drill.name}, the VM job backup/config-again deletes at its end (${drill.reason})`
+        : `NOT COVERED by the spec: the newest drill of cluster ${clusterId} failed (${drill.kind} ${drill.name}: ${drill.reason}); ` +
+          'BAK-24\'s verdict is the agent\'s read of today\'s row: Failed today ⇒ FAIL',
+    }
+  }
+  if (drill.state === 'verified' && dayOf(drill.verifiedAt) !== today) {
+    return { drill, notCovered: `NOT COVERED: the newest verified drill of cluster ${clusterId} is of ${drill.verifiedAt}, none of today (${today}) has ended yet` }
+  }
+  return { drill, notCovered: null }
+}
+
 async function setLanguage(page: Page, lang: 'en' | 'vi'): Promise<void> {
   await page.goto(ADMIN + '/backups', { waitUntil: 'networkidle' })
   await page.evaluate((l) => localStorage.setItem('ovc-lang', l), lang)
@@ -57,13 +105,6 @@ async function setLanguage(page: Page, lang: 'en' | 'vi'): Promise<void> {
 
 test.describe.serial('backup', () => {
   test.describe.configure({ timeout: 10 * 60_000 })
-
-  let target: any = null
-  let walletBefore: Wallet | null = null
-  let postgres: any = null
-  let diskItems: any[] = []
-  // BAK-24's element of restoreDrills when it measured a drill of today verified; BAK-26 reads the page for it.
-  let verifiedDrill: any = null
 
   test.beforeAll(async ({ browser }) => {
     startLog('backup')
@@ -81,8 +122,7 @@ test.describe.serial('backup', () => {
   // GetBackupTargetQueryHandler never maps the secret (titan-ops features/backup/design.md#backup-target). The ObjectStore
   // of CNPG is compared by the agent (kubectl, evidence/phase4/backup-kubectl.log): the spec logs endpoint and bucket for it.
   test('BAK-01 the admin reads the backup target without any secret', async () => {
-    walletBefore = await walletOf()
-    target = await get('admin', '/v1/admin/backup-target')
+    const target = await get('admin', '/v1/admin/backup-target')
     log(`BAK-01 endpoint=${target.endpoint} region=${target.region} bucket=${target.bucket} accessKeyId.length=${String(target.accessKeyId ?? '').length}`)
     expect(Object.keys(target).sort()).toEqual(['accessKeyId', 'bucket', 'endpoint', 'region'])
     expect(target.endpoint).toMatch(/^https:\/\//)
@@ -108,6 +148,7 @@ test.describe.serial('backup', () => {
 
   // titan-ops features/backup/design.md#backup-target — the target is the pod's configuration: no PUT route.
   test('BAK-03 PUT on the backup target is 405 and the target is unchanged', async () => {
+    const target = await get('admin', '/v1/admin/backup-target')
     expectStatus(await call('admin', 'PUT', '/v1/admin/backup-target', { endpoint: 'https://example.invalid', region: 'auto', bucket: 'rg-none', accessKeyId: 'rg-none', secretAccessKey: 'rg-none' }), 405)
     expect(await get('admin', '/v1/admin/backup-target')).toEqual(target)
   })
@@ -135,22 +176,26 @@ test.describe.serial('backup', () => {
     const postgresItems = items.filter((i) => i.kind === 'postgres')
     log(`BAK-06 readAt=${backups.readAt} items=${items.map((i) => `${i.kind}:${i.name}:${i.health}`).join(' ')}`)
     expect(postgresItems.length).toBe(1)
-    postgres = postgresItems[0]
+    const postgres = postgresItems[0]
     expect(postgres.name).toBe('titan-db')
     expect(typeof postgres.health).toBe('string')
     expect(postgres.health).toBe('Ok')
     expect(hoursSince(postgres.takenAt)).toBeLessThan(STALE_HOURS)
     expect(postgres.sizeBytes).toBeGreaterThan(0)
     expect(postgres.lastWalAt).not.toBeNull()
-    diskItems = items.filter((i) => i.kind !== 'postgres')
   })
 
   // titan-ops features/backup/design.md#backup-is-a-duty — backup is the platform's duty: no wallet or ledger row.
-  // The DB side (billing/check-wallets.sql) is the agent's L-s3 after `concurrency`.
+  // The DB side (billing/check-wallets.sql) is the agent's L-s3 after `concurrency`. The case runs its own probe and read
+  // between the two reads of the wallet, so it measures them when it runs alone.
   test('BAK-07 the wallet and the ledger of beta-user are unchanged by the backup reads and the probe', async () => {
+    const before = await walletOf()
+    const probe = await call('admin', 'POST', '/v1/admin/backup-target/test')
+    expectStatus(probe, 200)
+    const items = await backupItems()
     const after = await walletOf()
-    log(`BAK-07 before=${JSON.stringify(walletBefore)} after=${JSON.stringify(after)}`)
-    expect(after).toEqual(walletBefore)
+    log(`BAK-07 before=${JSON.stringify(before)} probe ok=${bodyOf(probe).ok} items=${items.length} after=${JSON.stringify(after)}`)
+    expect(after).toEqual(before)
   })
 
   // OpenViCloud/titan-control-plane:Titan.Application/Queries/Admin/Backup/ListDiskBackupsQueryHandler.cs (HandleAsync: one
@@ -168,6 +213,7 @@ test.describe.serial('backup', () => {
     const volumes = (await get('tenant', '/v1/tenant/volumes') as any[]).filter((v) => v.status === 'Available')
     const clusters = await get('admin', '/v1/admin/clusters') as any[]
     const tenant = await get('tenant', '/v1/tenant')
+    const diskItems = diskItemsOf(await backupItems())
     log(`BAK-11 vms=${vms.length} volumes(beta-user)=${volumes.length} clusters=${clusters.map((c) => c.name).join(',')} diskItems=${diskItems.length}`)
     const vmItems = diskItems.filter((i) => i.kind === 'vm')
     const volumeItems = diskItems.filter((i) => i.kind === 'volume')
@@ -223,6 +269,8 @@ test.describe.serial('backup', () => {
   // restoreAction). The language is kept in localStorage `ovc-lang` (OpenViCloud/titan-admin-console:portal/src/i18n/lang.ts).
   // The Stale/Missing banner and "Show them" are NOT COVERED (plan.md).
   test('BAK-08 the Backups page shows the target read-only, the base age, Restore only where a backup is, the runbook name, in English then Vietnamese', async () => {
+    const target = await get('admin', '/v1/admin/backup-target')
+    const postgres = postgresOf(await backupItems())
     const page = await pageOf('admin')
     const runbook = 'titan-ops infra/oci/runbook.md#disaster-recovery'
     const expected = {
@@ -272,7 +320,7 @@ test.describe.serial('backup', () => {
       expect(await targetBlock.getByRole('button', { name: /save|lưu/i }).count()).toBe(0)
       const baseCard = page.locator(`section[aria-label="${words.base}"]`)
       const baseText = (await baseCard.locator('p').first().textContent()) ?? ''
-      log(`BAK-08 ${lang} base card: "${baseText}" (takenAt ${postgres?.takenAt}, ${hoursSince(postgres.takenAt).toFixed(2)} h ago)`)
+      log(`BAK-08 ${lang} base card: "${baseText}" (takenAt ${postgres.takenAt}, ${hoursSince(postgres.takenAt).toFixed(2)} h ago)`)
       expect(baseText).toMatch(words.ago)
       const hours = baseText.match(/^(\d+) (hour|hours|giờ)/)
       if (hours !== null) {
@@ -284,7 +332,7 @@ test.describe.serial('backup', () => {
       expect(await restore.locator('a').count()).toBe(0)
 
       // Restore: one button on each vm or volume row with an archive, none on any other row (Postgres, cluster, a disk
-      // without an archive). Items are read again here: a backup may have landed since BAK-06.
+      // without an archive). Items are read again here: a backup may have landed since the read above.
       await expect(page.getByRole('table', { name: words.table })).toBeVisible()
       const rows = page.getByRole('row')
       const rowOf = (name: string) => rows.filter({ has: page.locator('td:first-child', { hasText: exactly(name) }) })
@@ -332,8 +380,9 @@ test.describe.serial('backup', () => {
   // tenant — Postgres and every cluster; the kind label t.adminBackups.kinds; the reason text t.adminBackups.reasons);
   // labels in OpenViCloud/titan-admin-console:portal/src/i18n/en.ts and OpenViCloud/titan-admin-console:portal/src/i18n/vi.ts
   // (adminBackups.kinds: vm VM/VM, volume Volume/Ổ đĩa, cluster Cluster config/Cấu hình cụm; reasons.NoBackup). Needs a
-  // VM, volume or cluster item from BAK-11.
+  // VM, volume or cluster item in GET /v1/admin/backups.
   test('BAK-13 disk and cluster rows show the tenant name or a dash, the kind label and the reason, in English then Vietnamese', async () => {
+    const diskItems = diskItemsOf(await backupItems())
     test.skip(diskItems.length === 0, 'NOT COVERED: no VM, volume or cluster backup item on this environment during the module')
     const page = await pageOf('admin')
     const tenantNames = new Map((await get('admin', '/v1/tenants') as any[]).map((t) => [t.id as string, t.name as string]))
@@ -382,34 +431,16 @@ test.describe.serial('backup', () => {
   // this module; it compares the payload's kind and name with the `BAK-24 drill` line. A drill that is not verified today
   // is NOT COVERED here, its verdict that read's (Failed ⇒ FAIL), since the API does not say which day a failed drill was.
   test('BAK-24 restoreDrills has one element for the cluster: verified today, with the drilled disk kind and name and no reason', async () => {
-    const { clusterId } = await envOf()
-    const backups = await get('admin', '/v1/admin/backups')
-    const drills = backups.restoreDrills as any[] | undefined
-    log(`BAK-24 restoreDrills=${JSON.stringify(drills)}`)
-    expect(Array.isArray(drills), 'restoreDrills in GET /v1/admin/backups').toBe(true)
-    const mine = drills!.filter((d) => d.clusterId === clusterId)
-    expect(mine, `one element for cluster ${clusterId}`).toHaveLength(1)
-    const drill = mine[0]
+    const { drill, notCovered } = await drillOfToday()
+    test.skip(notCovered !== null, notCovered ?? '')
     const today = new Date().toISOString().slice(0, 10)
-    test.skip(drill.state === 'none',
-      `NOT COVERED: no restore drill of cluster ${clusterId} ended in the last 30 days (RestoreDrill:Enabled off, or no pass saw every disk end)`)
-    if (drill.state === 'notVerified') {
-      const deletedHeldVm = String(drill.name ?? '').startsWith('rg-bak22-') && String(drill.reason ?? '').includes('is not in project')
-      test.skip(true, deletedHeldVm
-        ? `NOT COVERED: the newest drill named ${drill.name}, the VM job backup/config-again deletes at its end (${drill.reason})`
-        : `NOT COVERED by the spec: the newest drill of cluster ${clusterId} failed (${drill.kind} ${drill.name}: ${drill.reason}); ` +
-          'the agent\'s read of today\'s row is the verdict: Failed today ⇒ FAIL')
-    }
-    test.skip(drill.state === 'verified' && dayOf(drill.verifiedAt) !== today,
-      `NOT COVERED: the newest verified drill of cluster ${clusterId} is of ${drill.verifiedAt}, none of today (${today}) has ended yet`)
-    log(`BAK-24 drill cluster=${clusterId} kind=${drill.kind} name=${drill.name} verifiedAt=${drill.verifiedAt}`)
+    log(`BAK-24 drill cluster=${drill.clusterId} kind=${drill.kind} name=${drill.name} verifiedAt=${drill.verifiedAt}`)
     expect(drill.state).toBe('verified')
     expect(['vm', 'volume']).toContain(drill.kind)
     expect(typeof drill.name).toBe('string')
     expect((drill.name as string).length).toBeGreaterThan(0)
     expect(dayOf(drill.verifiedAt)).toBe(today)
     expect(drill.reason ?? null).toBeNull()
-    verifiedDrill = drill
   })
 
   // titan-ops features/backup/design.md#backups-page · OpenViCloud/titan-admin-console:portal/src/admin/pages/AdminBackupsPage.tsx
@@ -418,10 +449,12 @@ test.describe.serial('backup', () => {
   // OpenViCloud/titan-admin-console:portal/src/i18n/en.ts and OpenViCloud/titan-admin-console:portal/src/i18n/vi.ts
   // (adminBackups.restoreDrillTitle, restoreDrillVerified, kinds) · OpenViCloud/titan-admin-console:portal/src/lib/money.ts
   // (formatDateTime). The cluster's name is GET /v1/admin/clusters' (OpenViCloud/titan-control-plane:Titan.Application/Abstractions/IAdminClusterService.cs
-  // AdminClusterDto). The failed and the never-run lines are NOT COVERED (plan.md); so is this case when BAK-24 measured nothing.
+  // AdminClusterDto). The failed and the never-run lines are NOT COVERED (plan.md); so is this case when no drill of today is verified.
   test('BAK-26 the Latest verified restore block names the cluster, the drilled disk and when, in English then Vietnamese', async () => {
-    test.skip(verifiedDrill === null, 'NOT COVERED: BAK-24 measured no drill verified today')
-    const drill = verifiedDrill
+    const { drill, notCovered } = await drillOfToday()
+    test.skip(notCovered !== null, notCovered ?? '')
+    expect(['vm', 'volume'], `kind of the drilled disk: ${JSON.stringify(drill)}`).toContain(drill.kind)
+    expect(String(drill.name ?? ''), `name of the drilled disk: ${JSON.stringify(drill)}`).not.toBe('')
     const cluster = (await get('admin', '/v1/admin/clusters') as any[]).find((c) => c.clusterId === drill.clusterId)
     expect(cluster, `cluster ${drill.clusterId} in GET /v1/admin/clusters`).toBeDefined()
     const page = await pageOf('admin')
