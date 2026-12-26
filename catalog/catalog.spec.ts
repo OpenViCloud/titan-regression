@@ -420,7 +420,7 @@ test.describe.serial('catalog', () => {
     const first = await get('admin', '/v1/admin/function-runtimes') as any[]
     log(`CAT-19 right after the sync: ${shape(first)}`)
     if (first.every((r) => r.clusters.length === 0)) {
-      // No function cluster in config (prd): the sync asks nowhere, and a read a little later is still empty.
+      // No function cluster in config: the sync asks nowhere, and a read a little later is still empty.
       await sleep(30_000)
       const later = await get('admin', '/v1/admin/function-runtimes') as any[]
       log(`CAT-19 30 s later: ${shape(later)}`)

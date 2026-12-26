@@ -471,7 +471,7 @@ async function removeLoadBalancer(id: string): Promise<void> {
   await pollUntil(`load balancer ${id} deleted`, () => readLoadBalancer(id), (lb) => lb.status === 'Deleted', existenceShape)
 }
 
-// Every load balancer of the tenant that carries this name, deleted or not: a refused create must have left none.
+// Every load balancer of the tenant that carries this name (the list leaves Deleted rows out): a refused create must have left none.
 async function loadBalancersNamed(name: string): Promise<any[]> {
   return (await get('tenant', '/v1/tenant/load-balancers') as any[]).filter((lb) => lb.name === name)
 }

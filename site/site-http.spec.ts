@@ -53,7 +53,7 @@ function cacheFacts(name: string, fetched: Fetched): string {
 // OpenViCloud/titan-landing:site/nginx.conf (`location = /404.html`) · titan-ops features/public-site/design.md#site-deploy
 // · titan-ops architecture/platform-infra.md#edge-cache · titan-ops features/public-site/user-stories.md#us-site-14 ·
 // titan-ops features/public-site/design.md#chat-assistant · titan-ops features/public-site/design.md#brand-icon ·
-// OpenViCloud/titan-landing:site/scripts/probe.py (`main`, the check names).
+// OpenViCloud/titan-landing:site/scripts/probe.py (at SITE_LANDING_SHA, the check names).
 test('SITE-03 probe.py of the site image passes, and the edge keeps no-cache on the script, the icon and a 404', async () => {
   test.setTimeout(300_000)
   const sha = landingSha()
