@@ -190,6 +190,27 @@ KUBE = ["--kubeconfig", "kc", "--job", "regression-phase4-prd"]
 SSH = ["--control", "{tmp}/ctl", "--target", "debian@host"]
 
 
+class LogHeaderTest(unittest.TestCase):
+    """The evidence log opens with a `#` line whoever made the file: a shell redirection (`> vm35.log`) makes it empty first."""
+
+    def lines_of(self, before):
+        path = pathlib.Path(tempfile.mkdtemp()) / "step.log"
+        if before is not None:
+            path.write_text(before)
+        phase4.Log(str(path), "phase4.py vm35").entry("true", "ok", 0)
+        return path.read_text().splitlines()
+
+    def test_a_missing_and_an_empty_file_both_get_the_header(self):
+        for before in (None, ""):
+            with self.subTest(before=before):
+                self.assertRegex(self.lines_of(before)[0], r"^# phase4\.py vm35 · \d{4}-\d\d-\d\dT")
+
+    def test_a_file_with_content_keeps_its_own_first_line(self):
+        lines = self.lines_of("# an earlier run\n")
+        self.assertEqual(lines[0], "# an earlier run")
+        self.assertEqual(sum(x.startswith("# ") for x in lines), 1)
+
+
 class PendingHoldTest(unittest.TestCase):
     def test_the_last_hold_without_go_or_skip_is_pending(self):
         self.assertEqual(phase4.pending_hold("\n".join([HOLD_SETUP, GO_SETUP, HOLD_VM28])),
