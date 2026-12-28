@@ -74,7 +74,8 @@ async function expectBillingRows(main: Locator, first: BillingSummary, money: (a
   label: string, readAgain?: () => Promise<BillingSummary>): Promise<void> {
   const shown = async (header: string): Promise<BillingRow[]> => {
     const rows: BillingRow[] = []
-    const table = main.locator('table').filter({ has: main.getByRole('columnheader', { name: header, exact: true }) })
+    // The locator in has is looked up inside each table, so it starts from the page, not from main (an ancestor of the table).
+    const table = main.locator('table').filter({ has: main.page().getByRole('columnheader', { name: header, exact: true }) })
     for (const row of await table.locator('tbody tr').all()) {
       const cells = await row.locator('td').allTextContents()
       if (cells.length === 2) {

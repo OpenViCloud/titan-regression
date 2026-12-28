@@ -1039,12 +1039,23 @@ test.describe.serial('portal-ui vm: console password, stop timeout panel and Con
     expect(await until(() => /\n6000\r*\n/.test(screen.received.slice(mark)), 60_000), 'seq 6000 printed').toBe(true)
     await sleep(1_000)
     await terminal.hover()
+    // One wheel event moves xterm 6's viewport 50 px whatever deltaY says (measured on prd, so xterm reads a wheelDelta
+    // of 120: it divides that by 120 and multiplies by its SCROLL_WHEEL_SENSITIVITY 50, scrollSensitivity 1 by default):
+    // 60 events moved 167 lines on prd, so 5000 lines take some 1800. Read the top line every 100 events until it is the
+    // first line kept, or stops moving (the top of the history).
     const want = String(1002 - rows)
     let top = ''
-    for (let i = 0; i < 60 && top !== want; i++) {
-      await page.mouse.wheel(0, -20_000)
+    let before = ''
+    for (let i = 0; i < 40 && top !== want; i++) {
+      for (let notch = 0; notch < 100; notch++) {
+        await page.mouse.wheel(0, -20_000)
+      }
       await sleep(200)
+      before = top
       top = (await terminal.locator('.xterm-rows > div').first().innerText()).trim()
+      if (top === before) {
+        break
+      }
     }
     log(`UI-56 rows ${rows}: top line of the history ${top}, want ${want}`)
     await page.screenshot({ path: `${RESULTS}/UI-56-top-of-history.png` })
