@@ -104,8 +104,8 @@ Around the job, some modules need more:
   copied like `cli`. The spec makes an API token from `beta-user`'s JWT, passes it to `-test.run TestAcc` as
   `OPENVICLOUD_TOKEN` and deletes it in `afterAll`: the secret never leaves the pod. A red run, repeated or not, is
   followed by one more `cleanup` job: `terraform-provider` is the last runner module, so nothing after it sweeps the
-  `tfacc-*` resources, `TFACC_*` function secrets and `rg-tok-tfp-*` tokens a red run leaves. TFP-04 and TFP-08 (by hand) are NOT COVERED when
-  there is no manual path.
+  `tfacc-*` resources, `TFACC_*` function secrets and `rg-tok-tfp-*` tokens a red run leaves. TFP-04 and TFP-08
+  (by hand) are NOT COVERED when there is no manual path.
 
 To rerun some cases of a module, e.g. those a serial `describe` skipped after a red case once its cause is fixed, set
 `REGRESSION_GREP` to a one-line regular expression of their titles (`REGRESSION_GREP='VM-24|VM-25' bash run-module.sh …`):

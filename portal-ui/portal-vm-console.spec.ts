@@ -1039,9 +1039,10 @@ test.describe.serial('portal-ui vm: console password, stop timeout panel and Con
     expect(await until(() => /\n6000\r*\n/.test(screen.received.slice(mark)), 60_000), 'seq 6000 printed').toBe(true)
     await sleep(1_000)
     await terminal.hover()
-    // Each synthetic wheel event moves xterm 6's viewport 50 px (Chromium gives each one a wheelDelta of 120, xterm divides it by 120 and
-    // multiplies by its SCROLL_WHEEL_SENSITIVITY, scrollSensitivity 1 by default): 60 notches moved 167 lines on prd, so 5000 lines take some 1800. Read the top line every
-    // 100 notches until it is the first line kept, or stops moving (the top of the history).
+    // One wheel event moves xterm 6's viewport 50 px whatever deltaY says (measured on prd, so xterm reads a wheelDelta
+    // of 120: it divides that by 120 and multiplies by its SCROLL_WHEEL_SENSITIVITY 50, scrollSensitivity 1 by default):
+    // 60 events moved 167 lines on prd, so 5000 lines take some 1800. Read the top line every 100 events until it is the
+    // first line kept, or stops moving (the top of the history).
     const want = String(1002 - rows)
     let top = ''
     let before = ''
