@@ -95,7 +95,7 @@ Hai lane (`lanes.json`) chạy cùng lúc, mỗi lane một tenant test; `admin-
 | `tenant-suspend` | a | treo tenant của lane rồi trả `Active` | không |
 | `network-lifecycle` | a | xoá và tạo lại network của lane | không |
 | `login-page` | a | không | realm Keycloak (chỉ đọc) |
-| `cleanup` | a, b | xoá mọi `rg-*`/`tfacc-*` của tenant lane | không |
+| `cleanup` | a, b | xoá mọi `rg-*`/`tfacc-*` và function secret `TFACC_*` của tenant lane | không |
 | `terraform-provider` | a | tạo network, firewall rule, SSH key, VM, volume, LB bằng token của lane (token tạo rồi xoá) | lấy một /64 IPv6 từ khối của cluster |
 
 Ngoài bảng (bảng chỉ có module của `lanes.json`): `hostile-input` (chỉ dev, lane a) tạo rồi xoá ba token, một SSH key và một VM của tenant lane, và token cùng SSH key `rg-cross-*` của `admin-test` (`cleanup` không quét `admin-test`); `phase4/` (agent chạy, README §Phase 4) nâng quota của tenant lượt rồi trả; OBS-05 của `phase4/` xoá alias template của cluster (mọi tenant) tới khi sync lại.
