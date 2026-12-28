@@ -158,11 +158,11 @@ def answered(text, step):
 
 
 class Log:
-    """The evidence log: a header line when the file is new, then one entry per command."""
+    """The evidence log: a header line when the file is new or empty, then one entry per command."""
 
     def __init__(self, path, header):
         self.path = path
-        if path and not os.path.exists(path):
+        if path and (not os.path.exists(path) or os.path.getsize(path) == 0):
             with open(path, "w", encoding="utf-8") as fh:
                 fh.write(f"# {header} · {now().strftime('%Y-%m-%dT%H:%M:%SZ')}\n")
 

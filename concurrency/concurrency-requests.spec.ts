@@ -13,6 +13,11 @@ import {
 // network. Every extra network raises maxNetworks for its create only: the cap is given back as soon as the create is
 // answered (the quota gate reads it at create only), and again in afterAll.
 
+// The hourly schedule queues one backup a day of every VM and volume, and a command on one waits while its own backup
+// runs (titan-ops features/backup/design.md#incus-backup). A wait after their create therefore has room for a
+// backup: the one that made CC-10 red on dev took 361 s (2026-12-28).
+const BEHIND_A_BACKUP_MS = 25 * 60_000
+
 function statusOf(reply: Reply): string {
   return `${reply.status} ${bodyOf(reply).code || ''}`.trim()
 }
@@ -80,7 +85,9 @@ async function twoAtOnce(label: string, method: string, path: string): Promise<s
 }
 
 test.describe.serial('concurrency-requests', () => {
-  test.describe.configure({ timeout: 20 * 60_000 })
+  // Room for one wait behind a backup in a case. The runner's job ends after 90 minutes
+  // (OpenViCloud/titan-local-cluster:base/regression-runner/cronjob.yaml activeDeadlineSeconds): several such waits run past it.
+  test.describe.configure({ timeout: 35 * 60_000 })
 
   let tenantId = ''
   // The caps this file may change, as they were before it.
@@ -188,15 +195,15 @@ test.describe.serial('concurrency-requests', () => {
     if (volumeId === '') {
       return
     }
-    let v = await waitVolume('volume at rest', volumeId, (row) => !volumePending(row))
+    let v = await waitVolume('volume at rest', volumeId, (row) => !volumePending(row), BEHIND_A_BACKUP_MS)
     if (v.status !== 'Deleted') {
       if (v.currentAttachedVmId !== null || v.desiredAttachedVmId !== null) {
         expectStatus(await call('tenant', 'POST', `/v1/tenant/volumes/${volumeId}/detach`), 202)
-        v = await waitVolume('volume detached', volumeId, (row) => row.currentAttachedVmId === null && !volumePending(row))
+        v = await waitVolume('volume detached', volumeId, (row) => row.currentAttachedVmId === null && !volumePending(row), BEHIND_A_BACKUP_MS)
       }
       expectStatus(await call('tenant', 'DELETE', `/v1/tenant/volumes/${volumeId}`), 202)
     }
-    await waitVolume('volume deleted', volumeId, (row) => row.status === 'Deleted')
+    await waitVolume('volume deleted', volumeId, (row) => row.status === 'Deleted', BEHIND_A_BACKUP_MS)
     volumeId = ''
   }
 
@@ -206,9 +213,9 @@ test.describe.serial('concurrency-requests', () => {
       return
     }
     if (snapshotId !== '') {
-      await pollUntil('snapshot at rest', readSnapshot, (s) => s.status !== 'Creating' && s.status !== 'Reverting', plainShape)
+      await pollUntil('snapshot at rest', readSnapshot, (s) => s.status !== 'Creating' && s.status !== 'Reverting', plainShape, BEHIND_A_BACKUP_MS)
     }
-    await deleteVmAndWait(vmId)
+    await deleteVmAndWait(vmId, BEHIND_A_BACKUP_MS)
     vmId = ''
   }
 
@@ -260,7 +267,7 @@ test.describe.serial('concurrency-requests', () => {
   })
 
   test.afterAll(async () => {
-    test.setTimeout(20 * 60_000)
+    test.setTimeout(45 * 60_000)
     await cleanUp([
       ['quota', restoreQuota],
       ['host', deleteHost],
@@ -388,12 +395,12 @@ test.describe.serial('concurrency-requests', () => {
     volumeId = bodyOf(created).volumeId as string
     await waitVolume('CC-07 volume Exists', volumeId, (v) => v.status === 'Available')
     expectStatus(await call('tenant', 'POST', `/v1/tenant/volumes/${volumeId}/attach`, { vmId: vm }), 202)
-    await waitVolume('CC-07 attached at rest', volumeId, (v) => v.currentAttachedVmId === vm && !volumePending(v))
+    await waitVolume('CC-07 attached at rest', volumeId, (v) => v.currentAttachedVmId === vm && !volumePending(v), BEHIND_A_BACKUP_MS)
     const before = await feedIds()
     const answers = await twoAtOnce('CC-07', 'POST', `/v1/tenant/volumes/${volumeId}/detach`)
     log(`CC-07 right after: ${volumeShape(await readVolume(volumeId))}`)
     expect(answers).toEqual(['202', '202'])
-    await waitVolume('CC-07 detached', volumeId, (v) => v.currentAttachedVmId === null && !volumePending(v))
+    await waitVolume('CC-07 detached', volumeId, (v) => v.currentAttachedVmId === null && !volumePending(v), BEHIND_A_BACKUP_MS)
     await expectOneRequestOneOutcome('CC-07', before, (n) => n === volumeName, 'volume.detach_requested', 'volume.detached')
   })
 
@@ -406,13 +413,13 @@ test.describe.serial('concurrency-requests', () => {
     const created = await call('tenant', 'POST', `/v1/tenant/vms/${vm}/snapshots`, { name: snapshotName }, newKey())
     expectStatus(created, 202)
     snapshotId = bodyOf(created).snapshotId as string
-    await pollUntil('CC-10 snapshot Available', readSnapshot, (s) => s.status === 'Available', plainShape)
+    await pollUntil('CC-10 snapshot Available', readSnapshot, (s) => s.status === 'Available', plainShape, BEHIND_A_BACKUP_MS)
     const before = await feedIds()
     const answers = await twoAtOnce('CC-10', 'POST', `/v1/tenant/vms/${vm}/snapshots/${snapshotId}/revert`)
     const right = await readSnapshot()
     log(`CC-10 right after: ${plainShape(right)}`)
     expect(answers).toEqual(['202', '202'])
-    const rested = await pollUntil('CC-10 revert at rest', readSnapshot, (s) => !vmSnapshotPending(s), plainShape)
+    const rested = await pollUntil('CC-10 revert at rest', readSnapshot, (s) => !vmSnapshotPending(s), plainShape, BEHIND_A_BACKUP_MS)
     expect(rested.status).toBe('Available')
     // Only a revert still waiting when the second arrives makes the second a repeat; one already ended makes it a new
     // revert, which is right too, so that lap measures nothing.
@@ -426,12 +433,12 @@ test.describe.serial('concurrency-requests', () => {
   // (TwoDeletesOfOneSnapshot_AtOnce_LeaveOneRequest_AndOneCommandRow)
   test('CC-11 two deletes of one snapshot at once: two 202, one vm_snapshot.delete_requested, Deleted, one vm_snapshot.deleted', async () => {
     test.skip(snapshotId === '', 'CC-10 made no snapshot')
-    await pollUntil('CC-11 snapshot at rest', readSnapshot, (s) => s.status === 'Available', plainShape)
+    await pollUntil('CC-11 snapshot at rest', readSnapshot, (s) => s.status === 'Available', plainShape, BEHIND_A_BACKUP_MS)
     const before = await feedIds()
     const answers = await twoAtOnce('CC-11', 'DELETE', `/v1/tenant/vms/${vmId}/snapshots/${snapshotId}`)
     log(`CC-11 right after: ${plainShape(await readSnapshot())}`)
     expect(answers).toEqual(['202', '202'])
-    await pollUntil('CC-11 snapshot deleted', readSnapshot, (s) => s.status === 'Deleted', plainShape)
+    await pollUntil('CC-11 snapshot deleted', readSnapshot, (s) => s.status === 'Deleted', plainShape, BEHIND_A_BACKUP_MS)
     await expectOneRequestOneOutcome('CC-11', before, (n) => n === snapshotName, 'vm_snapshot.delete_requested', 'vm_snapshot.deleted')
     snapshotId = ''
   })
@@ -465,12 +472,12 @@ test.describe.serial('concurrency-requests', () => {
   test('CC-06 two stops of one running VM at once: two 202, one vm.stop_requested, Stopped, one vm.stopped', async () => {
     try {
       const vm = await host()
-      await waitVm('CC-06 running at rest', vm, runs)
+      await waitVm('CC-06 running at rest', vm, runs, BEHIND_A_BACKUP_MS)
       const before = await feedIds()
       const answers = await twoAtOnce('CC-06', 'POST', `/v1/tenant/vms/${vm}/stop`)
       log(`CC-06 right after: ${vmShape(await get('tenant', `/v1/tenant/vms/${vm}`))}`)
       expect(answers).toEqual(['202', '202'])
-      await waitVm('CC-06 stopped', vm, (v) => v.status === 'Stopped')
+      await waitVm('CC-06 stopped', vm, (v) => v.status === 'Stopped', BEHIND_A_BACKUP_MS)
       await expectOneRequestOneOutcome('CC-06', before, (n) => n === vmName, 'vm.stop_requested', 'vm.stopped')
     } finally {
       await deleteHost()
@@ -500,7 +507,7 @@ test.describe.serial('concurrency-requests', () => {
       }
     } finally {
       for (const id of ids) {
-        await deleteVmAndWait(id)
+        await deleteVmAndWait(id, BEHIND_A_BACKUP_MS)
       }
     }
   })

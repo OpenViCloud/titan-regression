@@ -105,8 +105,8 @@ export async function getVm(id: string): Promise<any> {
   return get('tenant', `/v1/tenant/vms/${id}`)
 }
 
-export async function waitVm(label: string, id: string, done: (vm: any) => boolean): Promise<any> {
-  return pollUntil(label, () => getVm(id), done, vmShape)
+export async function waitVm(label: string, id: string, done: (vm: any) => boolean, timeoutMs?: number): Promise<any> {
+  return pollUntil(label, () => getVm(id), done, vmShape, timeoutMs)
 }
 
 export async function createVm(name: string, tier: string, networkId: string, extra: Record<string, unknown> = {}): Promise<string> {
@@ -119,13 +119,13 @@ export async function createVm(name: string, tier: string, networkId: string, ex
   return bodyOf(reply).vmId as string
 }
 
-export async function deleteVmAndWait(id: string): Promise<void> {
+export async function deleteVmAndWait(id: string, timeoutMs?: number): Promise<void> {
   const vm = await getVm(id)
   if (vm.status === 'Deleted') {
     return
   }
   expectStatus(await call('tenant', 'DELETE', `/v1/tenant/vms/${id}`), 202)
-  await waitVm('vm deleted', id, (v) => v.status === 'Deleted')
+  await waitVm('vm deleted', id, (v) => v.status === 'Deleted', timeoutMs)
 }
 
 // --- volume --------------------------------------------------------------------------------------------------
@@ -139,8 +139,8 @@ export async function readVolume(id: string): Promise<any> {
   return row
 }
 
-export async function waitVolume(label: string, id: string, done: (v: any) => boolean): Promise<any> {
-  return pollUntil(label, () => readVolume(id), done, volumeShape)
+export async function waitVolume(label: string, id: string, done: (v: any) => boolean, timeoutMs?: number): Promise<any> {
+  return pollUntil(label, () => readVolume(id), done, volumeShape, timeoutMs)
 }
 
 // --- activity ------------------------------------------------------------------------------------------------
