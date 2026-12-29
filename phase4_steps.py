@@ -1,4 +1,5 @@
-"""The host commands of each HOLD step of phase4/ (phase4/phase4-host.spec.ts), for `phase4.py step <step>`.
+"""The host commands of each HOLD step of phase4/ (phase4/phase4-host.spec.ts), for `phase4.py step <step>`, and of the
+two host reads of backup/restore (BAK-30), for `phase4.py bak30`.
 
 Each step is a function of the HOLD's facts (merged over the facts of HOLD setup, which carry `project` and the names
 later steps lack) and of the run's options, and returns its commands in order. A command runs on the Incus host
@@ -204,6 +205,9 @@ STEPS = {
     "fw08-after-rule": facts_commands,
     "lb18-before": facts_commands,
     "lb18-after-rule": facts_commands,
+    # backup/restore: the reads are in the facts, `sudo` included; a HOLD without them runs nothing
+    "bak30-before": lambda f, o: [Cmd("{read}")],
+    "bak30-after": lambda f, o: [Cmd(c) for c in f.get("reads") or ["{reads}"]],
     # CLN-02: no HOLD, after the run; what Titan made in the project is gone, and no image is left without an alias
     "cln02": lambda f, o: [
         Cmd("for k in instances networks network-acls storage-pools/default/volumes; do echo \"$k: $(sudo incus "

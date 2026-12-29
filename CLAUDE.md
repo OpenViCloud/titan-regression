@@ -31,7 +31,7 @@ Repo này không có hệ thống nào để chạy: spec chạy bằng runner `
 ├── lanes.json       # module nào chạy ở lane nào, lane chờ nhau ở đâu
 ├── lanes-dev.json, lanes-dev-sequential.json  # cùng thứ cho cụm dev: hai lane / một lane, chỉ module có Dev = yes, max_pods 1
 ├── patch-job.py     # trỏ volume `specs` của một job vào ConfigMap riêng của nó, thêm env `--env NAME=VALUE` (run-module.sh dùng)
-├── phase4.py        # phía agent của Phase 4 (phase4/) và của hold ở `cli/edge`, `backup/command-wait`, `backup/config-again`, `backup/restore`: keys, load-key, unload-key, host-key, connect, wait, go/skip, host, step, cli10, bak20, bak22, bak28, bak36, vm35, sample, disconnect — README §Phase 4
+├── phase4.py        # phía agent của Phase 4 (phase4/) và của hold ở `cli/edge`, `backup/command-wait`, `backup/config-again`, `backup/restore`: keys, load-key, unload-key, host-key, connect, wait, go/skip, host, step, cli10, bak20, bak22, bak28, bak30, bak36, vm35, sample, disconnect — README §Phase 4
 ├── phase4_steps.py  # lệnh host của từng HOLD của phase4/ cho `phase4.py step` (bước nào ghi host: WRITES)
 ├── typecheck.sh     # tsc --noEmit --strict từng module cùng lib/, chép phẳng như runner nạp (CI chạy)
 ├── scan/            # gate.py: điều gì làm phép quét lỗ hổng đỏ, đọc file ngoại lệ của repo gọi; test_gate.py. Workflow dùng chung:
