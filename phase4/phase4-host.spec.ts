@@ -889,6 +889,7 @@ test.describe.serial('phase4 host', () => {
         devPrecondition: 'dev only, on the host: ip -6 addr show ovnbr; uplinkGateway absent => FW-08 INCONCLUSIVE',
         uplinkCheck: `on the host: incus network get ${uplink} ipv6.gateway (should be uplinkGateway/64: the guests' loops target it)`,
         fromOutside: FROM_OUTSIDE,
+        arrives: [`ping -6 -c1 -W 5 ${ipv6A}`, `nc -6 -z -w 5 ${ipv6A} 22`],
         outside: [...outside(ipv6A), ...outside(ipv6B)],
         host: [tail(vmA8, '/var/log/rg-out.log'), tail(vmB8, '/var/log/rg-out.log'), tail(vmB28, '/var/log/rg-east.log'), bToA],
         expect: 'A: ping 3 received, 22 succeeded, 80 refused; B: ping 100% loss, 22 and 80 timed out; '
@@ -903,6 +904,7 @@ test.describe.serial('phase4 host', () => {
       await hold('fw08-after-rule', {
         project, acl: `acl-${netB.id}`, ruleId: rule, rule: 'Ingress TCP 22 ::/0 on network B, enabled', vmB: vmB8, vmB2: vmB28, ipv6B,
         fromOutside: FROM_OUTSIDE,
+        arrives: [`nc -6 -z -w 5 ${ipv6A} 22`],
         outside: outside(ipv6B),
         host: [tail(vmB8, '/var/log/rg-out.log'), tail(vmB28, '/var/log/rg-east.log'), bToA],
         expect: 'B: 22 succeeded; ping 100% loss, 80 timed out; rg-out.log of B: lines after the rule still ping6=ok '

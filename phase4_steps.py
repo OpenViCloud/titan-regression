@@ -1,4 +1,5 @@
-"""The host commands of each HOLD step of phase4/ (phase4/phase4-host.spec.ts), for `phase4.py step <step>`.
+"""The host commands of each HOLD step of phase4/ (phase4/phase4-host.spec.ts), for `phase4.py step <step>`, and of the
+two host reads of backup/restore (BAK-30), for `phase4.py bak30`.
 
 Each step is a function of the HOLD's facts (merged over the facts of HOLD setup, which carry `project` and the names
 later steps lack) and of the run's options, and returns its commands in order. A command runs on the Incus host
@@ -8,6 +9,7 @@ recorded; `{V}`, `{U}`, `{X}` are left to phase4.py's key substitution. The comm
 output matches the plan row is the agent's call, from the log.
 """
 import json
+import os
 import re
 from collections import namedtuple
 
@@ -15,10 +17,12 @@ from collections import namedtuple
 # values) ends a command run again every few seconds (timeout in seconds; values: facts, options and recorded);
 # when(recorded) -> None to run it, else why it is skipped; write: the command changes the host (a failed one means the
 # step did not happen, so phase4.py step leaves the answer to the agent); here: on this machine on every environment (an
-# ssh whose ProxyCommand reaches the host through the ControlMaster: the private keys never leave this machine).
-Cmd = namedtuple("Cmd", "text outside record until timeout when write here",
-                 defaults=(False, None, None, None, None, False, False))
+# ssh whose ProxyCommand reaches the host through the ControlMaster: the private keys never leave this machine); control:
+# a packet that must arrive for the step to measure anything (a failed one stops the step without an answer).
+Cmd = namedtuple("Cmd", "text outside record until timeout when write here control",
+                 defaults=(False, None, None, None, None, False, False, False))
 
+CONTROL_SECONDS = float(os.environ.get("PHASE4_CONTROL_SECONDS", "180"))
 P = "--project {project}"
 AUTHORIZED_KEYS = "sudo incus exec " + P + " {vm} -- sh -c 'wc -l < /home/ubuntu/.ssh/authorized_keys; uptime -s'"
 IMAGES = ("sudo incus query /1.0/images?recursion=1 | python3 -c 'import json,sys; im=json.load(sys.stdin); "
@@ -133,12 +137,15 @@ def obs05_after_sync(f, o):
 
 
 def facts_commands(f, o):
-    """fw08-*, lb18-*, net30: the spec lists its commands in the facts (outside[] and host[], without sudo)."""
+    """fw08-*, lb18-*, net30: the spec lists its commands in the facts (outside[] and host[], without sudo); arrives[]
+    are packets the network lets through, tried until they arrive: without them, silence of the others proves nothing."""
     cmds = []
     if f.get("uplink"):
         cmds.append(Cmd("sudo incus network get {uplink} ipv6.gateway"))
     if f.get("devPrecondition") and o.get("env") == "dev":
         cmds.append(Cmd("ip -6 addr show ovnbr"))
+    cmds += [Cmd(c, outside=True, control=True, timeout=CONTROL_SECONDS,
+                 until=lambda code, output, values: code == 0) for c in f.get("arrives", [])]
     cmds += [Cmd(c, outside=True) for c in f.get("outside", [])]
     cmds += [Cmd("sudo " + c) for c in f.get("host", [])]
     return cmds
@@ -198,6 +205,9 @@ STEPS = {
     "fw08-after-rule": facts_commands,
     "lb18-before": facts_commands,
     "lb18-after-rule": facts_commands,
+    # backup/restore: the reads are in the facts, `sudo` included; a HOLD without them runs nothing
+    "bak30-before": lambda f, o: [Cmd("{read}")],
+    "bak30-after": lambda f, o: [Cmd(c) for c in f.get("reads") or ["{reads}"]],
     # CLN-02: no HOLD, after the run; what Titan made in the project is gone, and no image is left without an alias
     "cln02": lambda f, o: [
         Cmd("for k in instances networks network-acls storage-pools/default/volumes; do echo \"$k: $(sudo incus "

@@ -1156,10 +1156,15 @@ test.describe.serial('vm', () => {
     await sleep(1_000)
     let mark = first!.bytes()
     first!.sendBinary('stty size; echo $$ > /tmp/csl04-pid; sleep 600 & nohup sleep 601 >/dev/null 2>&1 &\r')
+    // The session ends only once both jobs run: closed at once, it may reach the shell before nohup ignores its SIGHUP.
+    first!.sendBinary('for i in $(seq 30); do [ "$(pgrep -c -u ubuntu -x -f \'sleep 60[01]\')" = 2 ] && echo "JOBS=$((1+1))" && break; sleep 1; done\r')
     const sizeLine = /(?:^|[^0-9A-Za-z])40 120\r*\n/ // the shell may print bracketed-paste escapes before the line
     const sized = await first!.until(() => sizeLine.test(first!.textSince(mark)), 30_000)
     log(`CSL-04 stty size → ${JSON.stringify(first!.textSince(mark).slice(0, 160))}`)
     expect(sized, 'stty size is 40 120').toBe(true)
+    const started = await first!.until(() => first!.textSince(mark).includes('JOBS=2'), 45_000)
+    log(`CSL-04 jobs → ${JSON.stringify(first!.textSince(mark).slice(-160))}`)
+    expect(started, 'sleep 600 and nohup sleep 601 run').toBe(true)
     await first!.end()
     consoleSession = null
     log(`CSL-04 first session ended ${first!.closeCode} ${first!.closeReason}`)
@@ -1403,7 +1408,7 @@ test.describe.serial('vm', () => {
 
   // titan-ops features/activity/design.md#activity-data-and-route · OpenViCloud/titan-control-plane:Titan.Application/Queries/Platform/ActivityEvent/ListActivityEventsQueryHandler.cs
   // HandleAsync (DefaultLimit 20, MaxLimit 50; limit <= 0 ⇒ default) · OpenViCloud/titan-control-plane:Titan.Infrastructure/Endpoints/Activity/GetActivityEndpoint.cs
-  // HandleAsync (Query<int>("limit", isRequired: false): an unreadable limit is 0) · OpenViCloud/titan-control-plane:Titan.Infrastructure/Repositories/ActivityEventRepository.cs
+  // HandleAsync (a limit that is not a number is refused) · OpenViCloud/titan-control-plane:Titan.Infrastructure/Repositories/ActivityEventRepository.cs
   // ListByTenantAsync (newest first) · OpenViCloud/titan-control-plane:Titan.Application/Queries/Platform/ActivityEvent/Contracts/ActivityEventQueryResult.cs (five fields)
   test('ACT-04 the feed is 20 rows by default, 50 at most, newest first, five fields per row, and the tenant\'s own', async () => {
     const page = async (as: 'tenant' | 'admin', query: string): Promise<any[]> => {
@@ -1416,8 +1421,8 @@ test.describe.serial('vm', () => {
     const thousand = await page('tenant', '?limit=1000')
     const zero = await page('tenant', '?limit=0')
     const negative = await page('tenant', '?limit=-5')
-    const word = await page('tenant', '?limit=abc')
-    log(`ACT-04 rows: none=${none.length} 50=${fifty.length} 1000=${thousand.length} 0=${zero.length} -5=${negative.length} abc=${word.length}`)
+    const word = await call('tenant', 'GET', '/v1/tenant/activity?limit=abc')
+    log(`ACT-04 rows: none=${none.length} 50=${fifty.length} 1000=${thousand.length} 0=${zero.length} -5=${negative.length} abc=${word.status}`)
 
     expect(none.length).toBeLessThanOrEqual(20)
     if (fifty.length >= 20) {
@@ -1425,10 +1430,10 @@ test.describe.serial('vm', () => {
     }
     expect(zero).toEqual(none)
     expect(negative).toEqual(none)
-    expect(word).toEqual(none)
+    expectError(word, 400, 'VALIDATION_ERROR')
     expect(thousand.length).toBeLessThanOrEqual(50)
     expect(thousand).toEqual(fifty)
-    for (const rows of [none, fifty, thousand, zero, negative, word]) {
+    for (const rows of [none, fifty, thousand, zero, negative]) {
       for (let i = 1; i < rows.length; i++) {
         expect(Date.parse(rows[i].createdAt), `row ${i} is not newer than row ${i - 1}`).toBeLessThanOrEqual(Date.parse(rows[i - 1].createdAt))
       }

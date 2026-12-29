@@ -26,6 +26,7 @@ evidence as `[HH:MM:SSZ]` / `$ <command>` / output / `exit=<n>`.
     python3 phase4.py bak22 --kubeconfig <kc> --job <job> --log <file> [--every 5] [--gate-minutes 8] [--backup-minutes 15]
                               [--settle-minutes 6] [--config-minutes 4] [--read-minutes 12] [--job-minutes 2] [--hold-minutes 40]
     python3 phase4.py bak28 --kubeconfig <kc> --job <job> --log <file> [--every 5] [--backup-minutes 25]
+    python3 phase4.py bak30 --kubeconfig <kc> --job <job> --control <socket> --target <user@host> --log <file>
     python3 phase4.py bak36 --kubeconfig <kc> --job <job> --log <file> [--every 5] [--backup-minutes 25] [--meter-minutes 15]
     python3 phase4.py disconnect --control <socket> --target <user@host>
 
@@ -56,7 +57,8 @@ seconds) is an `ERROR` line, a sample that breaks is one `ERROR` line, and sampl
 that finds <stop>.
 
 step runs the commands phase4_steps.py lists for that HOLD (README §Phase 4), each logged like host, then answers
-go-<step>; with --no-go it exits 0 and the agent answers; a host write that failed stops it with exit 1 and no answer.
+go-<step>; with --no-go it exits 0 and the agent answers; a host write that failed, or a
+control packet that did not arrive (FW-08), stops it with exit 1 and no answer.
 cln02 has no HOLD. cli10 answers HOLD cli10 of cli/edge: the session of CLI-10 from this machine, the token only in
 OPENVICLOUD_TOKEN; last line L_CLI10=PASS (exit 0, go) | FAIL <what> (exit 1, go) | NOT_COVERED <why> (exit 4,
 skip-cli10: the token or the key could not be copied out of the pod).
@@ -87,6 +89,10 @@ spec then deletes its VM), and L_BAK23 is NOT_COVERED. A Job that failed (its cu
 did not reach the control plane) is a FAIL. An error of the command itself after the hold was read deletes the Jobs
 and ends NOT_COVERED (exit 4): before the go it answers skip-bak22 and both lines are NOT_COVERED, after it L_BAK22
 keeps its PASS; facts out of shape answer skip-bak22 and exit 2.
+
+bak30 answers HOLD bak30-before, then HOLD bak30-after of backup/restore (BAK-30): it runs the reads each HOLD lists on the
+Incus host, logged like host, and answers go; comparing them is the agent's. Start it before the first of the two. bak30 and
+bak36 wait while an earlier HOLD of that job is pending. Exit 2: a HOLD that passed, or a job that finished, before it.
 
 bak28 and bak36 answer the two holds of backup/restore (BAK-28…BAK-36, BAK-38 and BAK-39, titan-ops features/backup/design.md#restore-as-new-resource):
 both read the rows of today's vm-backup-<id>-<day> and volume-backup-<id>-<day> keys of the held VMs and volumes in
@@ -671,13 +677,23 @@ def cmd_sample(args):
         time.sleep(args.every)
 
 
+# The HOLDs of backup/restore, in the order its spec logs them.
+RESTORE_HOLDS = ("bak28", "bak30-before", "bak30-after", "bak36")
+
+
 def wait_for(kube, step, minutes):
-    """The facts of the pending HOLD once it is step; None (printed why) when another step or nothing is pending."""
+    """The facts of the pending HOLD once it is step; None (printed why) when another step or nothing is pending. A step of
+    backup/restore waits while an earlier HOLD of that job is pending: another command answers it, or the spec goes on."""
+    earlier = RESTORE_HOLDS[:RESTORE_HOLDS.index(step)] if step in RESTORE_HOLDS else ()
     deadline = time.monotonic() + minutes * 60
     kube.pod(wait_until=deadline)
     while True:
-        held = pending_hold(kube.logs())
-        if held:
+        text = kube.logs()
+        held = pending_hold(text)
+        if step in RESTORE_HOLDS and "RESULTS_READY" in text:
+            print(f"the runner finished with no HOLD {step} pending")
+            return None
+        if held and held[0] not in earlier:
             if held[0] != step:
                 print(f"the pending HOLD is {held[0]}, not {step}")
                 return None
@@ -712,7 +728,7 @@ def cmd_step(args):
         print(f"no step {args.step} in phase4_steps.py")
         return 2
     state_path = args.state
-    state = phase4_steps.load_state(state_path)
+    state = phase4_steps.load_state(state_path) if state_path else {}
     kube = None
     if args.step == "cln02":
         facts = dict(state.get("setup", {}))
@@ -757,12 +773,24 @@ def cmd_step(args):
         if cmd.record:
             recorded.update(cmd.record(code, output))
             phase4_steps.save_state(state_path, state)
+        if cmd.control and code != 0:
+            print(f"the control packet of step {args.step} did not arrive (exit {code}): nothing measured, no answer")
+            return 1
         if cmd.write and code != 0:
             print(f"a write of step {args.step} failed (exit {code}): no answer; go, or skip when it did not happen")
             return 1
     if kube is None or args.no_go:
         return 0
     return answer(kube, args.step, "go", log)
+
+
+def cmd_bak30(args):
+    """The two host reads of BAK-30, each at its HOLD of backup/restore; go at both, the comparison is the agent's."""
+    for step in ("bak30-before", "bak30-after"):
+        code = cmd_step(argparse.Namespace(**{**vars(args), "step": step}))
+        if code != 0:
+            return code
+    return 0
 
 
 def cmd_cli10(args):
@@ -1711,6 +1739,14 @@ def main(argv=None):
                            help="until a Job of CronJob control-plane-job-meter started after runningAt succeeded")
         p.add_argument("--timeout-minutes", type=float, default=80, help=f"until HOLD {word}")
         p.set_defaults(func=func)
+    p = sub.add_parser("bak30")
+    kube_args(p)
+    ssh_opts(p)
+    p.add_argument("--log", required=True)
+    p.add_argument("--timeout-minutes", type=float, default=80, help="until each of the two HOLDs")
+    p.add_argument("--read-timeout", type=float, default=40, help="of one read: five reads fit in the spec's 5 minutes")
+    p.set_defaults(func=cmd_bak30, state=None, keys=None, guest_known_hosts=None, api=None, project=None, env="release",
+                   no_go=False)
     p = sub.add_parser("sample")
     ssh_opts(p)
     p.add_argument("--project", required=True)

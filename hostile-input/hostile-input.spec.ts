@@ -345,9 +345,8 @@ test.describe('hostile-input', () => {
         // The web server itself answers 400 to a NUL in a path.
         findings.check(`GET ${path}<${label}>`, await sendAs('tenant', 'GET', path + encoded), label === 'nul' ? [400, 404] : [404], payload)
       }
-      // The web server leaves %2F encoded in a path, so the gate reads `%2F*` and lets it through; no secret has such a name.
       findings.check(`DELETE /v1/tenant/function-secrets/<${label}>`,
-        await sendAs('tenant', 'DELETE', `/v1/tenant/function-secrets/${encoded}`), label === 'sqlComment' ? [404] : [400], payload)
+        await sendAs('tenant', 'DELETE', `/v1/tenant/function-secrets/${encoded}`), [400], payload)
       // An HTTP client refuses to send these two in a header.
       if (label !== 'nul' && label !== 'control') {
         findings.checkRefused(`Idempotency-Key ${label}`,
@@ -542,9 +541,6 @@ test.describe('hostile-input', () => {
         if (label === 'nul') {
           // The web server itself refuses a NUL in a path.
           findings.check(what, answer, [400], payload)
-        } else if (label === 'sqlComment') {
-          // `%2F*`, as in SEC-03; a memory size that is no number is 400.
-          findings.check(what, answer, [list === 'function-sizes' ? 400 : 404], payload)
         } else {
           findings.checkRefused(what, answer, payload)
         }

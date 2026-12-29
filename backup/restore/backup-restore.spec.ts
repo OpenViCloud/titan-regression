@@ -14,8 +14,8 @@ import { RUN, createVm, envOf, getVm, readVolume, runNetwork, runs, vmShape, vol
 // waits on the agent's steps. The job makes a VM rg-rs-vm-* with a 1 GiB volume rg-rs-data-* attached, then holds:
 //   HOLD bak28        `phase4.py bak28`: a Job from CronJob control-plane-job-backup-schedule when today's backup rows of
 //                     the two are not there yet, go-bak28 once both are Done (psql SELECT on core.provider_commands);
-//   HOLD bak30-before `phase4.py host` (volatile.eth0.hwaddr of the source VM) then `phase4.py go` — BAK-30 is the
-//   HOLD bak30-after  agent's (host); the spec goes on without an answer after HOST_HOLD_MS;
+//   HOLD bak30-before `phase4.py bak30` answers both: the reads of the facts on the Incus host (volatile.eth0.hwaddr of
+//   HOLD bak30-after  the source VM, …); BAK-30 is the agent's, from its log; no answer after HOST_HOLD_MS: the spec goes on;
 //   HOLD bak36        `phase4.py bak36`: the Job again for the restored VM and volumes (BAK-36), and BAK-31's read of
 //                     core.usage_records after a pass of CronJob control-plane-job-meter; its L_BAK31= and L_BAK36= lines
 //                     are those cases' verdicts, the test's ✓ only says the hold was answered.
@@ -40,7 +40,7 @@ const ARCHIVES_WITHIN_MS = 11 * 60_000
 const RESTORE_WITHIN_MS = 30 * 60_000
 // plan.md BAK-29: currentAttachedVmId is the volume reconciler's, a pass after the VM is Stopped.
 const ATTACHED_WITHIN_MS = 5 * 60_000
-// One host read; no answer in this time is BAK-30 NOT COVERED, never a stop of the job.
+// The host reads of one hold; no answer in this time is BAK-30 NOT COVERED, never a stop of the job.
 const HOST_HOLD_MS = 5 * 60_000
 
 // OpenViCloud/titan-control-plane:Titan.Domain/Aggregates/ProviderCommand/Enums/BackupCommandKeys.cs (the UTC day, yyyyMMdd)
@@ -450,7 +450,7 @@ test.describe.serial('backup-restore', () => {
       const answered = await hold('bak30-before', {
         project, vm: sourceOnIncus,
         read: `sudo incus config get --project ${project} ${sourceOnIncus} volatile.eth0.hwaddr`,
-        answer: 'phase4.py host … then phase4.py go bak30-before (skip: no host read)',
+        answer: 'phase4.py bak30 (phase4.py skip bak30-before: no host read)',
       }, hostHoldMs())
       log(`BAK-30 before: ${answered ? 'go' : 'skip'}`)
     } catch (error) {
@@ -494,7 +494,7 @@ test.describe.serial('backup-restore', () => {
         project, vm: sourceOnIncus, copy: incusName('vm', newVmId), network: `net-${source.networkId}`,
         reads: ['volatile.eth0.hwaddr', 'volatile.uuid'].flatMap((k) => [sourceOnIncus, incusName('vm', newVmId)]
           .map((vm) => `sudo incus config get --project ${project} ${vm} ${k}`)).concat(['sudo ovn-nbctl show']),
-        answer: 'phase4.py host … for each read, then phase4.py go bak30-after (skip: no host read)',
+        answer: 'phase4.py bak30 (phase4.py skip bak30-after: no host read)',
       }, hostHoldMs())
       log(`BAK-30 after: ${answered ? 'go' : 'skip'}`)
     } catch (error) {

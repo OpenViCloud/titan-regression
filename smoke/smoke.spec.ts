@@ -1,9 +1,9 @@
 import { test, expect } from '@playwright/test'
 import { closeSessions, useBrowser } from './auth'
-import { call, expectStatus, get, log, startLog } from './api'
+import { API, call, expectStatus, get, log, startLog } from './api'
 import { RUN_NETWORK_PREFIX } from './fixtures'
 
-// Cases SMOKE-01..07 of plan.md. Runs first: a red here means the env, not a feature.
+// Cases SMOKE-01..08 of plan.md. Runs first: a red here means the env, not a feature.
 test.describe.serial('smoke', () => {
   test.beforeAll(async ({ browser }) => {
     startLog('smoke')
@@ -102,5 +102,24 @@ test.describe.serial('smoke', () => {
     const metrics = await call('anonymous', 'GET', '/metrics')
     log(`SMOKE-07 /metrics ${metrics.status} ${metrics.text.slice(0, 120)}`)
     expectStatus(metrics, 404)
+  })
+
+  // titan-ops architecture/security-headers.md#security-headers · OpenViCloud/titan-control-plane:Titan.Infrastructure/Endpoints/SecurityHeadersMiddleware.cs
+  // (InvokeAsync: every answer, whatever its status) — fetch, not call(): Reply keeps no headers
+  test('SMOKE-08 every answer of the API carries the security headers', async () => {
+    const expected: Record<string, string> = {
+      'content-security-policy': "default-src 'none'; frame-ancestors 'none'",
+      'strict-transport-security': 'max-age=31536000',
+      'x-content-type-options': 'nosniff',
+      'referrer-policy': 'no-referrer',
+      'x-frame-options': 'DENY',
+    }
+    for (const [path, status] of [['/healthz', 200], ['/v1/tenant', 401], ['/v1/khong-co', 404]] as const) {
+      const answer = await fetch(`${API}${path}`)
+      const seen = Object.fromEntries(Object.keys(expected).map((name) => [name, answer.headers.get(name)]))
+      log(`SMOKE-08 ${path} ${answer.status} ${JSON.stringify(seen)}`)
+      expect(answer.status, path).toBe(status)
+      expect(seen, path).toEqual(expected)
+    }
   })
 })

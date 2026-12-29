@@ -326,7 +326,7 @@ class StepTableTest(unittest.TestCase):
         facts = {**SETUP_FACTS, "vm": "vmx", "vmSnapshot": "s1", "network": "net-x", "outside": [], "host": [],
                  "alias": "tpl-1", "snapshot": "s2", "ruleId": "r1", "direction": "ingress", "obs05Target": "fp1",
                  "env": "release", "api": "https://api", "keys": "/k", "guestKnownHosts": "/kh",
-                 "control": "/ctl", "target": "debian@host"}
+                 "control": "/ctl", "target": "debian@host", "read": "sudo r", "reads": ["sudo r"]}
         for step, commands in phase4.phase4_steps.STEPS.items():
             for cmd in commands(facts, facts):
                 with self.subTest(step=step, command=cmd.text):
@@ -478,6 +478,16 @@ class StepTest(unittest.TestCase):
                                   FAKE_LOG_0=hold_line("fw08-before", facts), **self.go_log("fw08-before"))
         self.assertIn("ip -6 addr show ovnbr", calls)
         self.assertIn("echo out-1", calls)  # dev: from outside the cluster is the host
+
+    def test_fw08_measures_nothing_and_answers_nothing_until_its_control_packet_arrives(self):
+        for control, code_wanted in (("true", 0), ("false", 1)):
+            facts = {"project": "t-1", "arrives": [control], "outside": ["echo out-1"], "host": []}
+            code, out, _, state = run("step", "fw08-before", *KUBE, *SSH, "--log", "{tmp}/v6.log", "--state", "{tmp}/phase4-state.json",
+                                      PHASE4_CONTROL_SECONDS="0", FAKE_LOG_0=hold_line("fw08-before", facts), **self.go_log("fw08-before"))
+            with self.subTest(control=control):
+                self.assertEqual(code, code_wanted, out)
+                self.assertEqual("did not arrive" in out, code_wanted == 1)
+                self.assertEqual("out-1" in (state.parent / "v6.log").read_text(), code_wanted == 0)
 
     def test_a_missing_option_runs_nothing(self):
         code, out, calls, state = run("step", "setup", *KUBE, *SSH, "--log", "{tmp}/setup.log", "--state", "{tmp}/phase4-state.json",
@@ -765,6 +775,48 @@ class Bak28Test(unittest.TestCase):
         self.assertIsNone(phase4.restore_keys({"vmIds": [self.VM_ID], "volumeIds": [], "day": "2026-11-25"}))
 
 
+class Bak30Test(unittest.TestCase):
+    READ = "sudo incus config get --project t-1 vma volatile.eth0.hwaddr"
+    READS = [READ, "sudo incus config get --project t-1 vmcopy volatile.eth0.hwaddr", "sudo ovn-nbctl show"]
+    BEFORE = hold_line("bak30-before", {"project": "t-1", "vm": "vma", "read": READ})
+    AFTER = hold_line("bak30-after", {"project": "t-1", "vm": "vma", "copy": "vmcopy", "reads": READS}, at="10:20:00")
+    GO_BEFORE = "2026-11-25T10:01:00.000Z GO bak30-before"
+    GO_AFTER = "2026-11-25T10:21:00.000Z GO bak30-after"
+
+    def run_bak30(self, **env):
+        return run("bak30", *KUBE, *SSH, "--log", "{tmp}/bak30.log", "--timeout-minutes", "0.05", **env)
+
+    def test_both_holds_get_their_reads_and_go_past_a_pending_bak28(self):
+        code, out, calls, state = self.run_bak30(
+            FAKE_LOG_0=hold_line("bak28", {}), FAKE_LOG_1=self.BEFORE,
+            FAKE_LOG_AFTER_TOUCH_1="\n".join([self.BEFORE, self.GO_BEFORE, self.AFTER]),
+            FAKE_LOG_AFTER_TOUCH_2="\n".join([self.BEFORE, self.GO_BEFORE, self.AFTER, self.GO_AFTER]))
+        self.assertEqual(code, 0, out)
+        ran = [c.split("debian@host ")[1] for c in calls.splitlines() if c.startswith("ssh ") and "-O" not in c]
+        self.assertEqual(ran, [self.READ, *self.READS])
+        self.assertEqual({p.name for p in (state / "pod").iterdir()}, {"go-bak30-before", "go-bak30-after"})
+        log = (state.parent / "bak30.log").read_text()
+        self.assertEqual(log.count("$ " + self.READ), 2)
+
+    def test_started_after_the_first_hold_passed_it_runs_nothing(self):
+        code, out, calls, state = self.run_bak30(FAKE_LOG_0=self.AFTER)
+        self.assertEqual(code, 2, out)
+        self.assertIn("the pending HOLD is bak30-after, not bak30-before", out)
+        self.assertNotIn("incus", calls)
+        self.assertFalse((state / "pod").exists())
+
+    def test_a_job_that_finished_ends_the_wait(self):
+        code, out, _, _ = self.run_bak30(FAKE_LOG_0=hold_line("bak28", {}) + "\nRESULTS_READY")
+        self.assertEqual(code, 2, out)
+        self.assertIn("the runner finished with no HOLD bak30-before pending", out)
+
+    def test_a_hold_without_its_reads_runs_nothing(self):
+        code, out, calls, state = self.run_bak30(FAKE_LOG_0=hold_line("bak30-before", {"project": "t-1"}))
+        self.assertEqual(code, 2, out)
+        self.assertIn("needs read", out)
+        self.assertFalse((state / "pod").exists())
+
+
 class Bak36Test(unittest.TestCase):
     SOURCE = "0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0"
     VM_ID = "2b1c2d3e-4f50-6172-8394-a5b6c7d8e9f2"
@@ -810,6 +862,13 @@ class Bak36Test(unittest.TestCase):
         self.assertRegex(calls, r"delete job rg-bak36-\d+")
         log = (state.parent / "bak36.log").read_text().rstrip().splitlines()
         self.assertTrue(log[-2].startswith("L_BAK31=PASS") and log[-1].startswith("L_BAK36=PASS"), log[-2:])
+
+    def test_it_waits_while_a_bak30_hold_is_pending(self):
+        usage = f"{self.SOURCE}|COMPUTE|20261125101000"
+        code, out, _, state = self.run_bak36([self.rows("Done")], usage, FAKE_LOG_0=hold_line("bak30-after", {}),
+                                             FAKE_LOG_1=hold_line("bak36", self.FACTS))
+        self.assertEqual(code, 0, out)
+        self.assertTrue((state / "pod" / "go-bak36").exists())
 
     def test_a_usage_row_of_a_restored_volume_fails_bak31_and_still_goes(self):
         usage = f"{self.SOURCE}|COMPUTE|20261125101000\n{self.VOL_B}|STORAGE|20261125101000"
