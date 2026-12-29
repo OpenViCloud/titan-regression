@@ -57,7 +57,8 @@ seconds) is an `ERROR` line, a sample that breaks is one `ERROR` line, and sampl
 that finds <stop>.
 
 step runs the commands phase4_steps.py lists for that HOLD (README §Phase 4), each logged like host, then answers
-go-<step>; with --no-go it exits 0 and the agent answers; a host write that failed stops it with exit 1 and no answer.
+go-<step>; with --no-go it exits 0 and the agent answers; a host write that failed, or a
+control packet that did not arrive (FW-08), stops it with exit 1 and no answer.
 cln02 has no HOLD. cli10 answers HOLD cli10 of cli/edge: the session of CLI-10 from this machine, the token only in
 OPENVICLOUD_TOKEN; last line L_CLI10=PASS (exit 0, go) | FAIL <what> (exit 1, go) | NOT_COVERED <why> (exit 4,
 skip-cli10: the token or the key could not be copied out of the pod).

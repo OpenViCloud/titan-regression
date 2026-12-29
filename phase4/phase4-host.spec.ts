@@ -904,7 +904,7 @@ test.describe.serial('phase4 host', () => {
       await hold('fw08-after-rule', {
         project, acl: `acl-${netB.id}`, ruleId: rule, rule: 'Ingress TCP 22 ::/0 on network B, enabled', vmB: vmB8, vmB2: vmB28, ipv6B,
         fromOutside: FROM_OUTSIDE,
-        arrives: [`nc -6 -z -w 5 ${ipv6B} 22`],
+        arrives: [`nc -6 -z -w 5 ${ipv6A} 22`],
         outside: outside(ipv6B),
         host: [tail(vmB8, '/var/log/rg-out.log'), tail(vmB28, '/var/log/rg-east.log'), bToA],
         expect: 'B: 22 succeeded; ping 100% loss, 80 timed out; rg-out.log of B: lines after the rule still ping6=ok '

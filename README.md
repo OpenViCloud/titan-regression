@@ -24,8 +24,8 @@ which signs in with the test accounts there, so no credential passes through the
 | `check-removed-fields.py` | Fails when a spec or a helper under `lib/` still reads a field that left the control plane's `/v1` contract and the Spec column below does not mark a case of its test; run it with the two control plane commits a contract change lies between |
 | `run-lanes.py`, `lanes.json`, `lanes-dev.json`, `lanes-dev-sequential.json` | Runs the modules as lanes, one lane per test tenant, lanes side by side (below); the two dev plans cover the Dev column |
 | `patch-job.py` | Points a job's `specs` volume at a ConfigMap of its own, so jobs started together never read each other's specs; `--env NAME=VALUE` adds a variable to the job |
-| `phase4.py` | The agent's commands for the Phase 4 module, and for the holds of `cli/edge`, `backup/command-wait` and `backup/config-again` (§Phase 4) |
-| `phase4_steps.py` | The host commands of each HOLD of `phase4/`, run by `phase4.py step` (§Phase 4) |
+| `phase4.py` | The agent's commands for the Phase 4 module, and for the holds of `cli/edge`, `backup/command-wait`, `backup/config-again` and `backup/restore` (§Phase 4) |
+| `phase4_steps.py` | The host commands of each HOLD of `phase4/`, run by `phase4.py step`, and the host reads of `backup/restore`, run by `phase4.py bak30` (§Phase 4) |
 | `typecheck.sh` | `tsc --noEmit --strict` of each module with `lib/`, copied flat as the runner loads them |
 | `scan/gate.py`, `.github/workflows/vulnerability-scan.yml` | The vulnerability scan the code repositories call, and what makes it fail; `.github/workflows/scan.yml` runs it here |
 | `selftest/`, `test_*.py` | Tests of the helpers and scripts above |
@@ -345,8 +345,8 @@ run of it without them is red at its first step. In a host command `{V}`, `{U}`,
 
 `step <step>` waits for that HOLD, runs the step's commands of `phase4_steps.py` (one function per HOLD of
 `phase4/phase4-host.spec.ts` but `vm35`, and `cln02`), logs each like `host`, then answers `go-<step>` (`--no-go`: the
-agent reads the log first and answers with `go` or `skip`; a host write that fails stops the step, exit 1, no
-answer). A command marked outside runs from outside the cluster:
+agent reads the log first and answers with `go` or `skip`; a host write that fails, or a control
+packet of FW-08 that does not arrive within 3 minutes, stops the step, exit 1, no answer). A command marked outside runs from outside the cluster:
 this machine on the release environment, the host with `--env dev` (the spec's `FROM_OUTSIDE`). The facts of
 `HOLD setup` (the project, the names later holds lack) and the values a step records for a later one (the image
 `obs05` found behind the template alias, which `obs05-after-sync` deletes only once the alias points elsewhere) are kept
@@ -425,6 +425,13 @@ else 4 when one is `NOT_COVERED`, else 0; an error of the command itself after t
 took the go. The spec's three tests are the API part: the
 VM's item and the cluster's config item read after the go, that config item `Ok` (`BAK-22 and BAK-23 …`), and taken
 after the VM's (`BAK-22 the VM's backup …`); they skip as NOT COVERED after `skip-bak22`, whatever the `L_BAK22=` line says.
+
+At `HOLD bak30-before` and `HOLD bak30-after` of `backup/restore`, one `phase4.py bak30 --kubeconfig <kubeconfig> --job
+regression-restore-<label> --control <socket> --target <user@host> --log <evidence log>` runs the reads each hold lists on
+the Incus host, logs each like `host` and answers `go` (exit 0). It needs `connect` first, and starts before the first of
+the two holds; it has no verdict line: the agent compares the values of the log. Exit 2: the hold passed or the job
+finished before it, no read in the facts, or no ControlMaster. `bak30` and `bak36` wait while an earlier hold of the job is
+pending.
 
 At `HOLD bak28` and `HOLD bak36` of `backup/restore` (job `regression-restore-<label>`), `phase4.py bak28|bak36
 --kubeconfig <kubeconfig> --job regression-restore-<label> --log <evidence log>` reads, in the same pod,

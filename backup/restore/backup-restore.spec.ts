@@ -40,7 +40,7 @@ const ARCHIVES_WITHIN_MS = 11 * 60_000
 const RESTORE_WITHIN_MS = 30 * 60_000
 // plan.md BAK-29: currentAttachedVmId is the volume reconciler's, a pass after the VM is Stopped.
 const ATTACHED_WITHIN_MS = 5 * 60_000
-// One host read; no answer in this time is BAK-30 NOT COVERED, never a stop of the job.
+// The host reads of one hold; no answer in this time is BAK-30 NOT COVERED, never a stop of the job.
 const HOST_HOLD_MS = 5 * 60_000
 
 // OpenViCloud/titan-control-plane:Titan.Domain/Aggregates/ProviderCommand/Enums/BackupCommandKeys.cs (the UTC day, yyyyMMdd)
