@@ -346,7 +346,8 @@ run of it without them is red at its first step. In a host command `{V}`, `{U}`,
 `step <step>` waits for that HOLD, runs the step's commands of `phase4_steps.py` (one function per HOLD of
 `phase4/phase4-host.spec.ts` but `vm35`, and `cln02`), logs each like `host`, then answers `go-<step>` (`--no-go`: the
 agent reads the log first and answers with `go` or `skip`; a host write that fails, or a control
-packet of FW-08 that does not arrive within 3 minutes, stops the step, exit 1, no answer). A command marked outside runs from outside the cluster:
+packet of FW-08 that does not arrive within 3 minutes, stops the step, exit 1, no answer). A command marked outside runs
+from outside the cluster:
 this machine on the release environment, the host with `--env dev` (the spec's `FROM_OUTSIDE`). The facts of
 `HOLD setup` (the project, the names later holds lack) and the values a step records for a later one (the image
 `obs05` found behind the template alias, which `obs05-after-sync` deletes only once the alias points elsewhere) are kept
@@ -426,13 +427,6 @@ took the go. The spec's three tests are the API part: the
 VM's item and the cluster's config item read after the go, that config item `Ok` (`BAK-22 and BAK-23 …`), and taken
 after the VM's (`BAK-22 the VM's backup …`); they skip as NOT COVERED after `skip-bak22`, whatever the `L_BAK22=` line says.
 
-At `HOLD bak30-before` and `HOLD bak30-after` of `backup/restore`, one `phase4.py bak30 --kubeconfig <kubeconfig> --job
-regression-restore-<label> --control <socket> --target <user@host> --log <evidence log>` runs the reads each hold lists on
-the Incus host, logs each like `host` and answers `go` (exit 0). It needs `connect` first, and starts before the first of
-the two holds; it has no verdict line: the agent compares the values of the log. Exit 2: the hold passed or the job
-finished before it, no read in the facts, or no ControlMaster. `bak30` and `bak36` wait while an earlier hold of the job is
-pending.
-
 At `HOLD bak28` and `HOLD bak36` of `backup/restore` (job `regression-restore-<label>`), `phase4.py bak28|bak36
 --kubeconfig <kubeconfig> --job regression-restore-<label> --log <evidence log>` reads, in the same pod,
 `psql -U postgres -d titan -At -F '|' -c "SELECT kind, key, status, attempts FROM core.provider_commands WHERE key IN ('vm-backup-<vmId>-<day>', 'volume-backup-<volumeId>-<day>', …) ORDER BY created_at, key"`
@@ -451,6 +445,13 @@ of a restored one; `NOT_COVERED` no such pass or no source row) then `L_BAK36=` 
 `Failed`, `NOT_COVERED` not ended in time); exit 1 when a line is `FAIL`, else 4 when one is `NOT_COVERED`, else 0.
 Facts out of shape answer skip and exit 2. The spec's `BAK-31 and BAK-36` test has no check of its own: its ✓ says the
 hold was answered go, and the two lines are the verdicts.
+
+At `HOLD bak30-before` and `HOLD bak30-after` of `backup/restore`, one `phase4.py bak30 --kubeconfig <kubeconfig> --job
+regression-restore-<label> --control <socket> --target <user@host> --log <evidence log>` runs the reads each hold lists on
+the Incus host, logs each like `host` and answers `go` (exit 0). It needs `connect` first, and starts before the first of
+the two holds; it has no verdict line: the agent compares the values of the log. Exit 2: the hold passed or the job
+finished before it, no read in the facts, or no ControlMaster. `bak30` and `bak36` wait while an earlier hold of the job is
+pending.
 
 At `HOLD vm35` of `phase4/`, `phase4.py vm35` waits for a `status:` line from `cloud-init status --wait` in the held VM,
 reads `getent shadow ubuntu`, `passwd -S ubuntu` and `cloud-init.vendor-data` of it and of the held VM without a console
