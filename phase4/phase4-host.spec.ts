@@ -578,11 +578,13 @@ test.describe.serial('phase4 host', () => {
   // OpenViCloud/titan-incus-worker:resource/network/create.go (DefaultAction)): admin-test's VM of the Ubuntu template,
   // made with key V and a console password, on its network default, nothing listening on 80 or 8080. At HOLD net30 the
   // agent runs the commands of the facts and grades them:
-  // - from outside (FROM_OUTSIDE, like ssh06): key V logs in;
+  // - from outside (FROM_OUTSIDE, like ssh06): key V logs in; then, with no guest firewall and nothing listening: 80
+  //   refused at once (the ACL lets it through, the guest answers RST) and 8080 times out (Deny in is a drop). On
+  //   the release environment not from the Incus host: nc there times out on 80 though the guest's RST comes back
+  //   (titan-ops infra/incus/design.md#host-loses-the-reset);
   // - on the host: 22 open; a password login refused, graded on the methods `Permission denied (…)` lists (BatchMode
   //   never sends a password, so its exit says nothing); the ACL of the network holds the allow rules of 80; the guest's
-  //   firewall read; then, with no guest firewall and nothing listening: 80 refused at once (the ACL lets it through,
-  //   the guest answers RST) and 8080 times out (Deny in is a drop).
+  //   firewall read.
   test('NET-30 the default network: key V logs in, a password is refused, the ACL allows 80, with no guest firewall 80 is refused and 8080 dropped', async () => {
     test.setTimeout(HOLD_MS + 20 * 60_000)
     const { clusterId, smallTier } = await envOf()
@@ -609,17 +611,16 @@ test.describe.serial('phase4 host', () => {
     log(`NET-30 vm ${net30Vm} ${vm.status} ipv6=${ip} network=${network.id} template=${ubuntu.id} (${ubuntu.name})`)
     await hold('net30', { vm: onIncus, ipv6: ip, project, fromOutside: FROM_OUTSIDE,
       // a VM just made: sshd and the key come with cloud-init
-      outside: [`sh -c 'for i in $(seq 1 36); do ssh -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile={guestKnownHosts} -i {keys}/v ubuntu@${ip} whoami && exit 0; sleep 5; done; exit 1'`],
+      outside: [`sh -c 'for i in $(seq 1 36); do ssh -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile={guestKnownHosts} -i {keys}/v ubuntu@${ip} whoami && exit 0; sleep 5; done; exit 1'`,
+        ...[80, 8080].map((port) => `sh -c 's=$(date +%s); nc -6 -v -z -w 10 ${ip} ${port}; echo exit=$? seconds=$(( $(date +%s) - s ))'`)],
       host: [
         `sh -c 'for i in $(seq 1 36); do nc -6 -z -w 5 ${ip} 22 && break; sleep 5; done; nc -6 -v -z -w 10 ${ip} 22; echo exit=$?'`,
         `sh -c 'ssh -6 -o BatchMode=yes -o PreferredAuthentications=password -o PubkeyAuthentication=no -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=15 ubuntu@${ip} true; echo exit=$?'`,
         `incus network acl show acl-${network.id} --project ${project}`,
         `incus exec ${onIncus} --project ${project} -- sh -c 'nft list ruleset 2>&1 | head -40; ufw status 2>&1; ss -ltn'`,
-        `sh -c 's=$(date +%s); nc -6 -v -z -w 10 ${ip} 80; echo exit=$? seconds=$(( $(date +%s) - s ))'`,
-        `sh -c 's=$(date +%s); nc -6 -v -z -w 10 ${ip} 8080; echo exit=$? seconds=$(( $(date +%s) - s ))'`,
       ],
-      expect: 'outside: ubuntu; 22 succeeded; Permission denied (publickey) with no password method; ACL: allow tcp 80 from ::/0 and 0.0.0.0/0; '
-        + 'guest: no firewall rule and nothing on 80 or 8080 (ss -ltn) ⇒ 80 Connection refused within a second, 8080 timed out; a guest firewall ⇒ neither 80 nor 8080 can be graded' })
+      expect: 'outside: ubuntu; host: 22 succeeded; Permission denied (publickey) with no password method; ACL: allow tcp 80 from ::/0 and 0.0.0.0/0; '
+        + 'guest: no firewall rule and nothing on 80 or 8080 (ss -ltn) ⇒ outside: 80 Connection refused within a second, 8080 timed out; a guest firewall ⇒ neither 80 nor 8080 can be graded' })
     await dropNet30()
   })
 
