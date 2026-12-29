@@ -184,7 +184,7 @@ create a network and beta-user's network cap may leave no room for it.
 
 | # | Module | Measures | Dev | Release | Spec |
 |---|---|---|---|---|---|
-| 1 | `smoke` | health, clusters, anonymous catalog, clean test account, no metrics on the API host, security headers | yes | yes | yes, except SMOKE-08 (plan only) |
+| 1 | `smoke` | health, clusters, anonymous catalog, clean test account, no metrics on the API host, security headers | yes | yes | yes |
 | 2 | `catalog` | offerings and prices, templates per cluster, live clusters/OS images, template sync, function runtimes and their sync | yes | yes | yes, except CAT-14 (host, not covered), CAT-16 (host), CAT-19, CAT-20 (the branch with no function cluster has not run at a release yet: dev and the release environment both have one), CAT-21, CAT-22 (not covered) |
 | 3 | `network` | the run's network on Incus: create, Idempotency-Key, quota, overlapping CIDR, rename; public IPv6 (two networks, a /64 given back, the IPv6 quota) | yes | yes | yes, except NET-14 to NET-19 (not covered: measured by tests of the control plane), NET-20, NET-21, NET-27 (host, not covered), NET-25 (host); NET-31 (plan only); NET-30 (host); NET-32 (not covered: measured by tests of the control plane) |
 | 4 | `firewall` | rules in the network's ACL: create, delete, quota | yes | yes | yes, except FW-07 (host, extended), FW-08 (host, extended), FW-14 (host, not covered) |

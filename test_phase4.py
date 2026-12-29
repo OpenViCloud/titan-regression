@@ -479,6 +479,16 @@ class StepTest(unittest.TestCase):
         self.assertIn("ip -6 addr show ovnbr", calls)
         self.assertIn("echo out-1", calls)  # dev: from outside the cluster is the host
 
+    def test_fw08_measures_nothing_and_answers_nothing_until_its_control_packet_arrives(self):
+        for control, code_wanted in (("true", 0), ("false", 1)):
+            facts = {"project": "t-1", "arrives": [control], "outside": ["echo out-1"], "host": []}
+            code, out, _, state = run("step", "fw08-before", *KUBE, *SSH, "--log", "{tmp}/v6.log", "--state", "{tmp}/phase4-state.json",
+                                      PHASE4_CONTROL_SECONDS="0", FAKE_LOG_0=hold_line("fw08-before", facts), **self.go_log("fw08-before"))
+            with self.subTest(control=control):
+                self.assertEqual(code, code_wanted, out)
+                self.assertEqual("did not arrive" in out, code_wanted == 1)
+                self.assertEqual("out-1" in (state.parent / "v6.log").read_text(), code_wanted == 0)
+
     def test_a_missing_option_runs_nothing(self):
         code, out, calls, state = run("step", "setup", *KUBE, *SSH, "--log", "{tmp}/setup.log", "--state", "{tmp}/phase4-state.json",
                                       FAKE_LOG_0=hold_line("setup", SETUP_FACTS), **self.go_log("setup"))

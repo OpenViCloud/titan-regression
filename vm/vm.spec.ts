@@ -1156,10 +1156,15 @@ test.describe.serial('vm', () => {
     await sleep(1_000)
     let mark = first!.bytes()
     first!.sendBinary('stty size; echo $$ > /tmp/csl04-pid; sleep 600 & nohup sleep 601 >/dev/null 2>&1 &\r')
+    // The session ends only once both jobs run: closed at once, it may reach the shell before nohup ignores its SIGHUP.
+    first!.sendBinary('for i in $(seq 30); do [ "$(pgrep -c -u ubuntu -x -f \'sleep 60[01]\')" = 2 ] && echo "JOBS=$((1+1))" && break; sleep 1; done\r')
     const sizeLine = /(?:^|[^0-9A-Za-z])40 120\r*\n/ // the shell may print bracketed-paste escapes before the line
     const sized = await first!.until(() => sizeLine.test(first!.textSince(mark)), 30_000)
     log(`CSL-04 stty size → ${JSON.stringify(first!.textSince(mark).slice(0, 160))}`)
     expect(sized, 'stty size is 40 120').toBe(true)
+    const started = await first!.until(() => first!.textSince(mark).includes('JOBS=2'), 45_000)
+    log(`CSL-04 jobs → ${JSON.stringify(first!.textSince(mark).slice(-160))}`)
+    expect(started, 'sleep 600 and nohup sleep 601 run').toBe(true)
     await first!.end()
     consoleSession = null
     log(`CSL-04 first session ended ${first!.closeCode} ${first!.closeReason}`)

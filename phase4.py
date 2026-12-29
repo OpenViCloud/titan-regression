@@ -757,6 +757,9 @@ def cmd_step(args):
         if cmd.record:
             recorded.update(cmd.record(code, output))
             phase4_steps.save_state(state_path, state)
+        if cmd.control and code != 0:
+            print(f"the control packet of step {args.step} did not arrive (exit {code}): nothing measured, no answer")
+            return 1
         if cmd.write and code != 0:
             print(f"a write of step {args.step} failed (exit {code}): no answer; go, or skip when it did not happen")
             return 1
