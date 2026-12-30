@@ -133,6 +133,7 @@ import urllib.parse
 import types
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import kubectl_retry  # noqa: E402
 import phase4_steps  # noqa: E402
 
 POLL = float(os.environ.get("PHASE4_POLL_SECONDS", "10"))
@@ -196,7 +197,8 @@ class Kube:
 
     def run(self, *args, input=None):
         stdin = {"stdin": subprocess.DEVNULL} if input is None else {"input": input}
-        return subprocess.run(["kubectl", "--kubeconfig", self.kubeconfig, *args], capture_output=True, text=True, **stdin)
+        # An exec is sent again only when kubectl's error proves the request never left: a write must not run twice.
+        return kubectl_retry.run(["kubectl", "--kubeconfig", self.kubeconfig, *args], text=True, **stdin)
 
     def json(self, *args):
         out = self.run(*args, "-o", "json")
@@ -891,7 +893,7 @@ def cmd_fn_url(args):
             return 2
         service = ["kubectl", "--kubeconfig", args.function_kubeconfig, "get", "svc", "kourier", "-n", "kourier-system", "-o",
                    "jsonpath={.spec.clusterIP}"]
-        out = subprocess.run(service, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        out = kubectl_retry.run(service, text=True, stdin=subprocess.DEVNULL)
         address = out.stdout.strip()
         log.entry(" ".join(service), out.stdout + out.stderr, out.returncode)
         if out.returncode != 0 or not address:

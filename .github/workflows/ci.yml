@@ -52,6 +52,9 @@ jobs:
       - name: patch-job.py
         run: python3 test_patch_job.py
 
+      - name: kubectl_retry.py
+        run: python3 test_kubectl_retry.py
+
       - name: run-module.sh
         run: python3 test_run_module.py
 

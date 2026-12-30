@@ -4,8 +4,8 @@ import { RESULTS, call, expectStatus, get, log, pollUntil, startLog } from './ap
 import { cleanUp } from './clean-up'
 import { createVm, deleteVmAndWait, envOf, existenceShape, nameOf, waitNetwork, networkUsable, runs, waitVm } from './fixtures'
 
-// Cases UI-16..17 of plan.md: a network with public IPv6 through the form, a VM on it, and a load
-// balancer through its form. beta-user's network cap may have no room beyond the shared run network (no IPv6), so this
+// Cases UI-16..17 and the public IPv6 row of UI-52 of plan.md: a network with public IPv6 through the form, a VM on it, the
+// Connect panel of that VM, and a load balancer through its form. beta-user's network cap may have no room beyond the shared run network (no IPv6), so this
 // module raises maxNetworks by one for its own second network and gives it back in afterAll — the exact pattern
 // of load-balancer/load-balancer.spec.ts. Skips (not fails) when the cluster has no IPv6 block.
 
@@ -22,6 +22,11 @@ test.describe.serial('portal-ui flows: IPv6 network, VM and load balancer', () =
   let vmId = ''
   let lbId = ''
   let subnet = ''
+
+  async function ipv6BlockOf(clusterId: string): Promise<string | null> {
+    const clusters = await get('admin', '/v1/admin/clusters') as any[]
+    return clusters.find((c) => c.clusterId === clusterId)?.providerSettings?.ipv6Block ?? null
+  }
 
   const readNetwork = () => get('tenant', `/v1/tenant/networks/${networkId}`)
   const readLb = (id: string) => get('tenant', `/v1/tenant/load-balancers/${id}`)
@@ -80,8 +85,7 @@ test.describe.serial('portal-ui flows: IPv6 network, VM and load balancer', () =
   // OpenViCloud/titan-cloud-console:portal/src/components/NetworkCreateModal.tsx · OpenViCloud/titan-cloud-console:portal/src/components/QuotaCard.tsx
   test('UI-16 a network with public IPv6 through the form, a VM on it, and the VM page showing its address', async () => {
     const { clusterId, smallTier, templateId } = await envOf()
-    const clusters = await get('admin', '/v1/admin/clusters') as any[]
-    const block = clusters.find((c) => c.clusterId === clusterId)?.providerSettings?.ipv6Block ?? null
+    const block = await ipv6BlockOf(clusterId)
     log(`UI-16 cluster=${clusterId} ipv6Block=${block}`)
     test.skip(!block, 'the cluster has no IPv6 block configured')
 
@@ -154,6 +158,52 @@ test.describe.serial('portal-ui flows: IPv6 network, VM and load balancer', () =
     await expect(vmPage.locator('dt', { hasText: 'Public IPv6' }).locator('xpath=following-sibling::dd[1]')).toHaveText(vm.publicIpv6Address)
     await vmPage.screenshot({ path: `${RESULTS}/UI-16-vm-with-address.png` })
     log(`UI-16 vm=${vmName} publicIpv6=${vm.publicIpv6Address}`)
+  })
+
+  // titan-ops features/vm/design.md#vm-page · titan-ops features/vm/user-stories.md#us-vm-connect ·
+  // titan-ops features/network/design.md#ipv6-public · OpenViCloud/titan-cloud-console:portal/src/components/vm/VmConnectPanel.tsx
+  // (VmConnectPanel: `ssh ubuntu@<publicIpv6Address>` with a Copy button named vmConnect.copyIpv6) ·
+  // OpenViCloud/titan-cloud-console:portal/src/i18n/en.ts, OpenViCloud/titan-cloud-console:portal/src/i18n/vi.ts (vmConnect).
+  // The other half of UI-52, a VM without a public address, is in portal-pages.spec.ts.
+  test('UI-52 the Connect panel of a VM with a public IPv6 address shows the ssh command with that address and copies it, in English then Vietnamese', async () => {
+    const { clusterId } = await envOf()
+    if (!(await ipv6BlockOf(clusterId))) {
+      const why = `the cluster ${clusterId} has no IPv6 block: no VM of it gets a public IPv6 address`
+      test.info().annotations.push({ type: 'N/A', description: why })
+      log(`UI-52 public IPv6 row N/A: ${why}`)
+      test.skip(true, `N/A: ${why}`)
+    }
+    expect(vmId, "UI-16 made the VM with a public IPv6 address (a REGRESSION_GREP for UI-52 names UI-16 too)").not.toBe('')
+    const vm = await get('tenant', `/v1/tenant/vms/${vmId}`)
+    expect(typeof vm.publicIpv6Address, 'the API returns the address').toBe('string')
+    const command = `ssh ubuntu@${vm.publicIpv6Address}`
+    const page = await pageOf('tenant')
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: PORTAL })
+    const words = {
+      en: { title: 'Connect', ipv6: 'SSH over public IPv6', none: 'Not enabled', copyIpv6: 'Copy the IPv6 command', copied: 'Command copied' },
+      vi: { title: 'Kết nối', ipv6: 'SSH qua IPv6 công khai', none: 'Chưa bật', copyIpv6: 'Sao chép câu lệnh IPv6', copied: 'Đã sao chép câu lệnh' },
+    }
+    try {
+      for (const lang of ['en', 'vi'] as const) {
+        const w = words[lang]
+        await page.goto(PORTAL + `/vms/${vmId}`, { waitUntil: 'networkidle' })
+        await page.evaluate((l) => localStorage.setItem('ovc-lang', l), lang)
+        await page.reload({ waitUntil: 'networkidle' })
+        const panel = page.getByRole('region', { name: w.title, exact: true })
+        await expect(panel.getByRole('heading', { name: w.ipv6, exact: true })).toBeVisible()
+        await expect(panel.getByText(command, { exact: true })).toBeVisible()
+        await expect(panel.getByText(w.none, { exact: true })).toHaveCount(0)
+        // An empty clipboard first: what is read back is what this click wrote.
+        await page.evaluate(() => navigator.clipboard.writeText(''))
+        await panel.getByRole('button', { name: w.copyIpv6, exact: true }).click()
+        await expect(page.locator('[data-sonner-toast]').filter({ hasText: w.copied }).first()).toBeVisible()
+        expect(await page.evaluate(() => navigator.clipboard.readText()), 'the clipboard holds the IPv6 command').toBe(command)
+        await page.screenshot({ path: `${RESULTS}/UI-52-${lang}-connect-ipv6.png` })
+        log(`UI-52 ${lang}: row "${w.ipv6}" shows "${command}", copied`)
+      }
+    } finally {
+      await page.evaluate(() => localStorage.removeItem('ovc-lang'))
+    }
   })
 
   // titan-ops features/load-balancer/design.md#portal · OpenViCloud/titan-cloud-console:portal/src/pages/LoadBalancerListPage.tsx

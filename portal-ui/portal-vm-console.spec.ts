@@ -700,6 +700,7 @@ test.describe.serial('portal-ui vm: console password, stop timeout panel and Con
     }
 
     // Connect, and Reconnect every 15 s while the guest agent is not ready, until a shell prompt shows (10 minutes at most).
+    // The panel has one button at a time: while it reads Connecting… or Disconnect there is nothing to press.
     async function shellOf(lang: 'en' | 'vi'): Promise<void> {
       const w = WORDS[lang]
       const panel = page.getByRole('region', { name: 'Console', exact: true })
@@ -707,17 +708,20 @@ test.describe.serial('portal-ui vm: console password, stop timeout panel and Con
       const started = Date.now()
       const deadline = started + 10 * 60_000
       let refused = 0
-      let first = true
+      const offered = panel.getByRole('button', { name: w.connect, exact: true })
+        .or(panel.getByRole('button', { name: w.reconnect, exact: true }))
+      await expect(offered).toBeVisible()
       for (;;) {
-        received = ''
-        socketClosed = false
-        await panel.getByRole('button', { name: first ? w.connect : w.reconnect, exact: true }).click()
-        first = false
-        const opened = await until(() => received.includes('ubuntu@') || socketClosed || false, 30_000)
+        if (await offered.isVisible()) {
+          received = ''
+          socketClosed = false
+          await offered.click()
+        }
+        await until(() => received.includes('ubuntu@') || socketClosed, 30_000)
         if (received.includes('ubuntu@')) {
           break
         }
-        if (opened && socketClosed) {
+        if (socketClosed) {
           refused += 1
           await expect(panel.getByRole('status')).toHaveText(w.notReady, { timeout: 15_000 })
           log(`UI-36 ${lang} console ${refused}: "${w.notReady}"`)
@@ -728,10 +732,12 @@ test.describe.serial('portal-ui vm: console password, stop timeout panel and Con
           continue
         }
         // Connected but no prompt yet: Enter makes the shell print one.
-        await panel.locator('.xterm-screen').click()
-        await page.keyboard.press('Enter')
-        if (await until(() => received.includes('ubuntu@'), 20_000)) {
-          break
+        if (await panel.getByRole('button', { name: w.disconnect, exact: true }).isVisible()) {
+          await panel.locator('.xterm-screen').click()
+          await page.keyboard.press('Enter')
+          if (await until(() => received.includes('ubuntu@'), 20_000)) {
+            break
+          }
         }
         if (Date.now() > deadline) {
           break
@@ -791,12 +797,13 @@ test.describe.serial('portal-ui vm: console password, stop timeout panel and Con
   })
 
   // UI-53..UI-57: one console session of UI-35's VM, opened by UI-53 and closed by UI-57 (plan.md: the same session for the
-  // five). `screen` holds the page, the bytes the console sent and the size the shell last printed.
+  // five; the session of a control plane pod that stopped is opened again, inSession). `screen` holds the page, the bytes the
+  // console sent, whether its websocket has closed and the size the shell last printed.
   const SCREEN = {
     en: { terminal: 'VM console terminal', expand: 'Expand', collapse: 'Collapse', fullScreen: 'Full screen', exitFullScreen: 'Exit full screen', connect: 'Connect', reconnect: 'Reconnect', disconnect: 'Disconnect', keysHint: 'Paste with Ctrl+Shift+V (Cmd+V on a Mac); Ctrl+V goes to the shell. The mouse wheel scrolls back through the output, and moves up and down in vim or less.' },
     vi: { terminal: 'Terminal console của VM', expand: 'Phóng to', collapse: 'Thu nhỏ', fullScreen: 'Toàn màn hình', exitFullScreen: 'Thoát toàn màn hình', connect: 'Kết nối', reconnect: 'Kết nối lại', disconnect: 'Ngắt kết nối', keysHint: 'Dán bằng Ctrl+Shift+V (Cmd+V trên Mac); Ctrl+V được gửi vào shell. Lăn chuột để xem lại output phía trên; trong vim hay less, lăn chuột để đi lên xuống.' },
   }
-  const screen = { page: null as Page | null, received: '', viewport: null as { width: number, height: number } | null, hintBeforeConnect: -1, inPage900: { rows: 0, cols: 0 } }
+  const screen = { page: null as Page | null, received: '', closed: false, viewport: null as { width: number, height: number } | null, hintBeforeConnect: -1, inPage900: { rows: 0, cols: 0 } }
 
   function consoleRegion(): Locator {
     return screen.page!.getByRole('region', { name: 'Console', exact: true })
@@ -824,25 +831,90 @@ test.describe.serial('portal-ui vm: console password, stop timeout panel and Con
     return size
   }
 
-  // Connect (or Reconnect) until the prompt shows; UI-36 already reached a shell on this VM, so a few tries suffice.
+  // Connect (or Reconnect) until the prompt shows; UI-36 already reached a shell on this VM, so a few minutes suffice. Pressed
+  // only when the panel offers it: it has one button at a time, Connecting… or Disconnect otherwise.
   async function connect(lang: 'en' | 'vi'): Promise<void> {
     const w = SCREEN[lang]
     const panel = consoleRegion()
-    for (let attempt = 1; attempt <= 6; attempt++) {
-      screen.received = ''
-      const button = panel.getByRole('button', { name: attempt === 1 ? w.connect : w.reconnect, exact: true })
-      await button.click()
-      if (await until(() => screen.received.includes('ubuntu@'), 30_000)) {
-        return
+    const offered = panel.getByRole('button', { name: w.connect, exact: true })
+      .or(panel.getByRole('button', { name: w.reconnect, exact: true }))
+    const prompt = () => screen.received.includes('ubuntu@')
+    await expect(offered).toBeVisible()
+    const deadline = Date.now() + 5 * 60_000
+    while (Date.now() < deadline) {
+      if (await offered.isVisible()) {
+        screen.received = ''
+        screen.closed = false
+        await offered.click()
       }
-      await panel.locator('.xterm-screen').click()
-      await screen.page!.keyboard.press('Enter')
-      if (await until(() => screen.received.includes('ubuntu@'), 15_000)) {
+      await until(() => prompt() || screen.closed, 30_000)
+      if (!prompt() && await panel.getByRole('button', { name: w.disconnect, exact: true }).isVisible()) {
+        await panel.locator('.xterm-screen').click()
+        await screen.page!.keyboard.press('Enter')
+        await until(prompt, 15_000)
+      }
+      if (prompt()) {
         return
       }
       await sleep(10_000)
     }
-    expect(screen.received.includes('ubuntu@'), 'the ubuntu@ prompt').toBe(true)
+    expect(prompt(), 'the ubuntu@ prompt').toBe(true)
+  }
+
+  function sessionEnded(): Promise<boolean> {
+    return consoleRegion().getByRole('button', { name: SCREEN.en.reconnect, exact: true }).isVisible()
+  }
+
+  // The console as each case starts: in its place on the page, 1440x900, a session open. One that ended is opened again,
+  // and the terminal, which keeps what the last session showed, is reset: that session may have ended inside vim or less.
+  async function restoreSession(id: string): Promise<void> {
+    const page = screen.page!
+    const panel = consoleRegion()
+    for (const back of [SCREEN.en.exitFullScreen, SCREEN.en.collapse]) {
+      const button = panel.getByRole('button', { name: back, exact: true })
+      if (await button.isVisible()) {
+        await button.click()
+        await expect(button).toHaveCount(0)
+      }
+    }
+    if (page.viewportSize()?.height !== 900) {
+      await page.setViewportSize({ width: 1440, height: 900 })
+      await sleep(1_500)
+    }
+    if (await sessionEnded()) {
+      const reason = (await panel.getByRole('status').allTextContents()).join(' ')
+      await connect('en')
+      await typeLine("printf '\\033c'")
+      await sleep(1_500)
+      log(`${id} console session RECONNECTED (the panel said "${reason}")`)
+    }
+  }
+
+  // A console session ends when the control plane pod that serves it stops (a scale-down, a roll; titan-ops
+  // features/vm/design.md#vm-console), which is not what these cases measure. `measure` runs again only when the panel shows that
+  // the session ended during the attempt: a failure with the session alive is the case's own, and fails at once.
+  const SESSION_ATTEMPTS = 3
+  async function inSession(id: string, measure: () => Promise<void>): Promise<void> {
+    for (let attempt = 1; ; attempt++) {
+      await restoreSession(id)
+      try {
+        await measure()
+        return
+      } catch (error) {
+        if (attempt === SESSION_ATTEMPTS || !(await sessionEnded())) {
+          throw error
+        }
+        log(`${id} the console session ended during attempt ${attempt} of ${SESSION_ATTEMPTS}: ${String(error).split('\n')[0]}`)
+      }
+    }
+  }
+
+  // Disconnect, unless the session has ended by itself and there is nothing to press.
+  async function leaveSession(lang: 'en' | 'vi'): Promise<void> {
+    const button = consoleRegion().getByRole('button', { name: SCREEN[lang].disconnect, exact: true })
+    if (await button.isVisible()) {
+      await button.click()
+    }
   }
 
   // The scrollbar of the terminal as the page shows it (computed style, so a Tailwind `.invisible` counts).
@@ -880,7 +952,6 @@ test.describe.serial('portal-ui vm: console password, stop timeout panel and Con
   // key hint that UI-57 checks is absent then.
   test('UI-53 in its place on the page the console reaches the window bottom above the key hint, never under 480 px, and a smaller window gives the shell fewer rows', async () => {
     test.skip(vmId === '', 'UI-35 made no VM')
-    test.setTimeout(15 * 60_000)
     await waitVm('UI-53 vm runs', vmId, runs)
     const page = await pageOf('tenant')
     screen.page = page
@@ -889,9 +960,11 @@ test.describe.serial('portal-ui vm: console password, stop timeout panel and Con
       if (!new URL(ws.url()).pathname.endsWith(`/v1/tenant/vms/${vmId}/console`)) {
         return
       }
+      screen.closed = false
       ws.on('framereceived', (frame) => {
         screen.received += typeof frame.payload === 'string' ? frame.payload : frame.payload.toString('utf8')
       })
+      ws.on('close', () => { screen.closed = true })
     })
     await page.setViewportSize({ width: 1440, height: 1200 })
     await useLanguage(page, `/vms/${vmId}`, 'en')
@@ -902,32 +975,35 @@ test.describe.serial('portal-ui vm: console password, stop timeout panel and Con
     await connect('en')
     const terminal = page.getByLabel(SCREEN.en.terminal, { exact: true })
     await expect(terminal).toBeVisible()
-    await sleep(1_000)
-    const at1200 = await sttySize('UI-53 1440x1200')
-    const box1200 = await terminal.boundingBox()
-    const scroll = await page.evaluate(() => ({ scrollHeight: document.documentElement.scrollHeight, innerHeight: window.innerHeight }))
-    const hint = await page.getByText(SCREEN.en.keysHint, { exact: true }).boundingBox()
-    log(`UI-53 1440x1200 screen ${JSON.stringify(box1200)} page ${JSON.stringify(scroll)} hint ${JSON.stringify(hint)}`)
-    await page.screenshot({ path: `${RESULTS}/UI-53-1200.png` })
-    expect(box1200!.height, 'taller than 480 px at 1440x1200').toBeGreaterThan(480)
-    expect(scroll.scrollHeight, 'the page does not scroll').toBeLessThanOrEqual(scroll.innerHeight)
-    expect(hint!.y + hint!.height, 'the key hint inside the window').toBeLessThanOrEqual(scroll.innerHeight)
+    await inSession('UI-53', async () => {
+      await page.setViewportSize({ width: 1440, height: 1200 })
+      await sleep(1_500)
+      const at1200 = await sttySize('UI-53 1440x1200')
+      const box1200 = await terminal.boundingBox()
+      const scroll = await page.evaluate(() => ({ scrollHeight: document.documentElement.scrollHeight, innerHeight: window.innerHeight }))
+      const hint = await page.getByText(SCREEN.en.keysHint, { exact: true }).boundingBox()
+      log(`UI-53 1440x1200 screen ${JSON.stringify(box1200)} page ${JSON.stringify(scroll)} hint ${JSON.stringify(hint)}`)
+      await page.screenshot({ path: `${RESULTS}/UI-53-1200.png` })
+      expect(box1200!.height, 'taller than 480 px at 1440x1200').toBeGreaterThan(480)
+      expect(scroll.scrollHeight, 'the page does not scroll').toBeLessThanOrEqual(scroll.innerHeight)
+      expect(hint!.y + hint!.height, 'the key hint inside the window').toBeLessThanOrEqual(scroll.innerHeight)
 
-    await page.setViewportSize({ width: 1440, height: 900 })
-    await sleep(1_500)
-    const at900 = await sttySize('UI-53 1440x900')
-    expect(at900.rows, 'fewer rows at 900 than at 1200').toBeLessThan(at1200.rows)
-    expect(at900.cols, 'the same columns').toBe(at1200.cols)
-    await page.screenshot({ path: `${RESULTS}/UI-53-900.png` })
+      await page.setViewportSize({ width: 1440, height: 900 })
+      await sleep(1_500)
+      const at900 = await sttySize('UI-53 1440x900')
+      expect(at900.rows, 'fewer rows at 900 than at 1200').toBeLessThan(at1200.rows)
+      expect(at900.cols, 'the same columns').toBe(at1200.cols)
+      await page.screenshot({ path: `${RESULTS}/UI-53-900.png` })
 
-    await page.setViewportSize({ width: 1440, height: 500 })
-    await sleep(1_500)
-    const box500 = await terminal.boundingBox()
-    log(`UI-53 1440x500 screen ${JSON.stringify(box500)}`)
-    await page.screenshot({ path: `${RESULTS}/UI-53-500.png` })
-    expect(Math.round(box500!.height), 'exactly 480 px at 1440x500').toBe(480)
-    await page.setViewportSize({ width: 1440, height: 900 })
-    await sleep(1_500)
+      await page.setViewportSize({ width: 1440, height: 500 })
+      await sleep(1_500)
+      const box500 = await terminal.boundingBox()
+      log(`UI-53 1440x500 screen ${JSON.stringify(box500)}`)
+      await page.screenshot({ path: `${RESULTS}/UI-53-500.png` })
+      expect(Math.round(box500!.height), 'exactly 480 px at 1440x500').toBe(480)
+      await page.setViewportSize({ width: 1440, height: 900 })
+      await sleep(1_500)
+    })
   })
 
   // titan-ops features/vm/design.md#console-screen (Expand lays the console over the whole window; Esc goes to the shell;
@@ -938,40 +1014,43 @@ test.describe.serial('portal-ui vm: console password, stop timeout panel and Con
     const page = await pageOf('tenant')
     expect(page, 'the page of UI-53').toBe(screen.page)
     const panel = consoleRegion()
-    await typeLine('rm -f /tmp/ui54')
-    const before = await sttySize('UI-54 in page')
-    screen.inPage900 = before
-    await panel.getByRole('button', { name: SCREEN.en.expand, exact: true }).click()
-    await expect(panel.getByRole('button', { name: SCREEN.en.collapse, exact: true })).toBeVisible()
-    await expect(panel.getByRole('button', { name: SCREEN.en.expand, exact: true })).toHaveCount(0)
-    await sleep(1_500)
-    const box = await panel.boundingBox()
-    log(`UI-54 expanded region ${JSON.stringify(box)}`)
-    expect([Math.round(box!.x), Math.round(box!.y), Math.round(box!.width), Math.round(box!.height)], 'the region covers the viewport').toEqual([0, 0, 1440, 900])
-    const expanded = await sttySize('UI-54 expanded')
-    expect(expanded.rows, 'more rows expanded').toBeGreaterThan(before.rows)
-    expect(expanded.cols, 'more columns expanded').toBeGreaterThan(before.cols)
-    await typeLine('vim -u NONE /tmp/ui54')
-    await sleep(1_500)
-    await page.keyboard.press('i')
-    await page.keyboard.type('abc')
-    await page.keyboard.press('Escape')
-    await page.keyboard.type(':wq')
-    await page.keyboard.press('Enter')
-    await sleep(1_000)
-    const stillCovers = await panel.boundingBox()
-    expect([Math.round(stillCovers!.width), Math.round(stillCovers!.height)], 'Esc left the panel over the viewport').toEqual([1440, 900])
-    const mark = await typeLine('cat /tmp/ui54')
-    const saved = await until(() => /[\r\n]abc\r*\n/.test(screen.received.slice(mark)), 15_000)
-    log(`UI-54 cat → ${JSON.stringify(screen.received.slice(mark).slice(0, 120))}`)
-    expect(saved, 'Esc left insert mode: :wq wrote abc').toBe(true)
-    await page.screenshot({ path: `${RESULTS}/UI-54-expanded.png` })
-    await panel.getByRole('button', { name: SCREEN.en.collapse, exact: true }).click()
-    await expect(panel.getByRole('button', { name: SCREEN.en.expand, exact: true })).toBeVisible()
-    await sleep(1_500)
-    const after = await sttySize('UI-54 collapsed')
-    expect(after, 'Collapse gives back the size in the page').toEqual(before)
-    await page.screenshot({ path: `${RESULTS}/UI-54-collapsed.png` })
+    await inSession('UI-54', async () => {
+      // The swap file too: a vim cut off by the end of its session leaves one, and the next vim would ask about it.
+      await typeLine('rm -f /tmp/ui54 /tmp/.ui54.sw?')
+      const before = await sttySize('UI-54 in page')
+      screen.inPage900 = before
+      await panel.getByRole('button', { name: SCREEN.en.expand, exact: true }).click()
+      await expect(panel.getByRole('button', { name: SCREEN.en.collapse, exact: true })).toBeVisible()
+      await expect(panel.getByRole('button', { name: SCREEN.en.expand, exact: true })).toHaveCount(0)
+      await sleep(1_500)
+      const box = await panel.boundingBox()
+      log(`UI-54 expanded region ${JSON.stringify(box)}`)
+      expect([Math.round(box!.x), Math.round(box!.y), Math.round(box!.width), Math.round(box!.height)], 'the region covers the viewport').toEqual([0, 0, 1440, 900])
+      const expanded = await sttySize('UI-54 expanded')
+      expect(expanded.rows, 'more rows expanded').toBeGreaterThan(before.rows)
+      expect(expanded.cols, 'more columns expanded').toBeGreaterThan(before.cols)
+      await typeLine('vim -u NONE /tmp/ui54')
+      await sleep(1_500)
+      await page.keyboard.press('i')
+      await page.keyboard.type('abc')
+      await page.keyboard.press('Escape')
+      await page.keyboard.type(':wq')
+      await page.keyboard.press('Enter')
+      await sleep(1_000)
+      const stillCovers = await panel.boundingBox()
+      expect([Math.round(stillCovers!.width), Math.round(stillCovers!.height)], 'Esc left the panel over the viewport').toEqual([1440, 900])
+      const mark = await typeLine('cat /tmp/ui54')
+      const saved = await until(() => /[\r\n]abc\r*\n/.test(screen.received.slice(mark)), 15_000)
+      log(`UI-54 cat → ${JSON.stringify(screen.received.slice(mark).slice(0, 120))}`)
+      expect(saved, 'Esc left insert mode: :wq wrote abc').toBe(true)
+      await page.screenshot({ path: `${RESULTS}/UI-54-expanded.png` })
+      await panel.getByRole('button', { name: SCREEN.en.collapse, exact: true }).click()
+      await expect(panel.getByRole('button', { name: SCREEN.en.expand, exact: true })).toBeVisible()
+      await sleep(1_500)
+      const after = await sttySize('UI-54 collapsed')
+      expect(after, 'Collapse gives back the size in the page').toEqual(before)
+      await page.screenshot({ path: `${RESULTS}/UI-54-collapsed.png` })
+    })
   })
 
   // titan-ops features/vm/design.md#console-screen (Full screen where the browser allows it; Exit full screen leaves it) ·
@@ -990,20 +1069,22 @@ test.describe.serial('portal-ui vm: console password, stop timeout panel and Con
       test.info().annotations.push({ type: 'N/A', description: 'document.fullscreenEnabled is false in the runner' })
       test.skip(true, 'N/A: document.fullscreenEnabled is false in the runner')
     }
-    await panel.getByRole('button', { name: SCREEN.en.fullScreen, exact: true }).click()
-    await expect(panel.getByRole('button', { name: SCREEN.en.exitFullScreen, exact: true })).toBeVisible()
-    await expect(panel.getByRole('button', { name: SCREEN.en.expand, exact: true })).toHaveCount(0)
-    const element = await page.evaluate(() => document.fullscreenElement?.getAttribute('aria-label') ?? null)
-    expect(element, 'the console region is the full-screen element').toBe('Console')
-    await sleep(1_500)
-    const full = await sttySize('UI-55 full screen')
-    expect(full.rows, 'more rows than in the page').toBeGreaterThan(screen.inPage900.rows)
-    await page.screenshot({ path: `${RESULTS}/UI-55-full-screen.png` })
-    await panel.getByRole('button', { name: SCREEN.en.exitFullScreen, exact: true }).click()
-    await expect(panel.getByRole('button', { name: SCREEN.en.fullScreen, exact: true })).toBeVisible()
-    await expect.poll(() => page.evaluate(() => document.fullscreenElement === null), { message: 'no full-screen element' }).toBe(true)
-    await expect(panel.getByRole('button', { name: SCREEN.en.expand, exact: true })).toBeVisible()
-    await page.screenshot({ path: `${RESULTS}/UI-55-exited.png` })
+    await inSession('UI-55', async () => {
+      await panel.getByRole('button', { name: SCREEN.en.fullScreen, exact: true }).click()
+      await expect(panel.getByRole('button', { name: SCREEN.en.exitFullScreen, exact: true })).toBeVisible()
+      await expect(panel.getByRole('button', { name: SCREEN.en.expand, exact: true })).toHaveCount(0)
+      const element = await page.evaluate(() => document.fullscreenElement?.getAttribute('aria-label') ?? null)
+      expect(element, 'the console region is the full-screen element').toBe('Console')
+      await sleep(1_500)
+      const full = await sttySize('UI-55 full screen')
+      expect(full.rows, 'more rows than in the page').toBeGreaterThan(screen.inPage900.rows)
+      await page.screenshot({ path: `${RESULTS}/UI-55-full-screen.png` })
+      await panel.getByRole('button', { name: SCREEN.en.exitFullScreen, exact: true }).click()
+      await expect(panel.getByRole('button', { name: SCREEN.en.fullScreen, exact: true })).toBeVisible()
+      await expect.poll(() => page.evaluate(() => document.fullscreenElement === null), { message: 'no full-screen element' }).toBe(true)
+      await expect(panel.getByRole('button', { name: SCREEN.en.expand, exact: true })).toBeVisible()
+      await page.screenshot({ path: `${RESULTS}/UI-55-exited.png` })
+    })
   })
 
   // titan-ops features/vm/design.md#console-screen (a scrollbar while there is history; none on the alternate screen or after
@@ -1011,56 +1092,57 @@ test.describe.serial('portal-ui vm: console password, stop timeout panel and Con
   // followHistory: data-history) · OpenViCloud/titan-cloud-console:portal/src/index.css (.console-screen[data-history] rules)
   test('UI-56 the scrollbar shows while there is history, not in less nor after clear; 5000 lines of history are kept', async () => {
     test.skip(screen.page === null, 'UI-53 opened no session')
-    test.setTimeout(10 * 60_000)
     const page = await pageOf('tenant')
     expect(page, 'the page of UI-53').toBe(screen.page)
     const terminal = page.getByLabel(SCREEN.en.terminal, { exact: true })
     const heading = page.getByRole('heading', { name: namePw, exact: true })
-    await typeLine('clear')
-    let mark = await typeLine('seq 200')
-    expect(await until(() => /\n200\r*\n/.test(screen.received.slice(mark)), 20_000), 'seq 200 printed').toBe(true)
-    await heading.hover()
-    await scrollbarBecomes('UI-56 after seq 200, mouse off the terminal', { history: 'scrolls', opacity: '1', visibility: 'visible' })
-    await page.screenshot({ path: `${RESULTS}/UI-56-history.png` })
-    await typeLine('less /etc/services')
-    await sleep(1_500)
-    await scrollbarBecomes('UI-56 in less', { history: 'none', opacity: '0' })
-    await page.keyboard.press('q')
-    await sleep(1_000)
-    await scrollbarBecomes('UI-56 after q', { history: 'scrolls', opacity: '1', visibility: 'visible' })
-    await typeLine('clear')
-    await sleep(1_000)
-    await terminal.hover()
-    await scrollbarBecomes('UI-56 after clear, mouse on the terminal', { history: 'none', opacity: '0' })
-    await page.screenshot({ path: `${RESULTS}/UI-56-after-clear.png` })
+    await inSession('UI-56', async () => {
+      await typeLine('clear')
+      let mark = await typeLine('seq 200')
+      expect(await until(() => /\n200\r*\n/.test(screen.received.slice(mark)), 20_000), 'seq 200 printed').toBe(true)
+      await heading.hover()
+      await scrollbarBecomes('UI-56 after seq 200, mouse off the terminal', { history: 'scrolls', opacity: '1', visibility: 'visible' })
+      await page.screenshot({ path: `${RESULTS}/UI-56-history.png` })
+      await typeLine('less /etc/services')
+      await sleep(1_500)
+      await scrollbarBecomes('UI-56 in less', { history: 'none', opacity: '0' })
+      await page.keyboard.press('q')
+      await sleep(1_000)
+      await scrollbarBecomes('UI-56 after q', { history: 'scrolls', opacity: '1', visibility: 'visible' })
+      await typeLine('clear')
+      await sleep(1_000)
+      await terminal.hover()
+      await scrollbarBecomes('UI-56 after clear, mouse on the terminal', { history: 'none', opacity: '0' })
+      await page.screenshot({ path: `${RESULTS}/UI-56-after-clear.png` })
 
-    const rows = (await sttySize('UI-56')).rows
-    mark = await typeLine('clear; seq 6000')
-    expect(await until(() => /\n6000\r*\n/.test(screen.received.slice(mark)), 60_000), 'seq 6000 printed').toBe(true)
-    await sleep(1_000)
-    await terminal.hover()
-    // One wheel event moves xterm 6's viewport 50 px whatever deltaY says (measured on prd, so xterm reads a wheelDelta
-    // of 120: it divides that by 120 and multiplies by its SCROLL_WHEEL_SENSITIVITY 50, scrollSensitivity 1 by default):
-    // 60 events moved 167 lines on prd, so 5000 lines take some 1800. Read the top line every 100 events until it is the
-    // first line kept, or stops moving (the top of the history).
-    const want = String(1002 - rows)
-    let top = ''
-    let before = ''
-    for (let i = 0; i < 40 && top !== want; i++) {
-      for (let notch = 0; notch < 100; notch++) {
-        await page.mouse.wheel(0, -20_000)
+      const rows = (await sttySize('UI-56')).rows
+      mark = await typeLine('clear; seq 6000')
+      expect(await until(() => /\n6000\r*\n/.test(screen.received.slice(mark)), 60_000), 'seq 6000 printed').toBe(true)
+      await sleep(1_000)
+      await terminal.hover()
+      // One wheel event moves xterm 6's viewport 50 px whatever deltaY says (measured on prd, so xterm reads a wheelDelta
+      // of 120: it divides that by 120 and multiplies by its SCROLL_WHEEL_SENSITIVITY 50, scrollSensitivity 1 by default):
+      // 60 events moved 167 lines on prd, so 5000 lines take some 1800. Read the top line every 100 events until it is the
+      // first line kept, or stops moving (the top of the history).
+      const want = String(1002 - rows)
+      let top = ''
+      let before = ''
+      for (let i = 0; i < 40 && top !== want; i++) {
+        for (let notch = 0; notch < 100; notch++) {
+          await page.mouse.wheel(0, -20_000)
+        }
+        await sleep(200)
+        before = top
+        top = (await terminal.locator('.xterm-rows > div').first().innerText()).trim()
+        if (top === before) {
+          break
+        }
       }
-      await sleep(200)
-      before = top
-      top = (await terminal.locator('.xterm-rows > div').first().innerText()).trim()
-      if (top === before) {
-        break
-      }
-    }
-    log(`UI-56 rows ${rows}: top line of the history ${top}, want ${want}`)
-    await page.screenshot({ path: `${RESULTS}/UI-56-top-of-history.png` })
-    expect(top, 'the history holds 5000 lines and the screen').toBe(want)
-    await typeLine('clear')
+      log(`UI-56 rows ${rows}: top line of the history ${top}, want ${want}`)
+      await page.screenshot({ path: `${RESULTS}/UI-56-top-of-history.png` })
+      expect(top, 'the history holds 5000 lines and the screen').toBe(want)
+      await typeLine('clear')
+    })
   })
 
   // titan-ops features/vm/design.md#console-screen (one line of key hints under the terminal once it shows; Ctrl+V goes to the
@@ -1069,43 +1151,44 @@ test.describe.serial('portal-ui vm: console password, stop timeout panel and Con
   // OpenViCloud/titan-cloud-console:portal/src/i18n/vi.ts (vmConsole.keysHint). Closes the session of UI-53.
   test('UI-57 one line of key hints only once connected, in English then Vietnamese; the wheel moves vim down; Ctrl+V reaches the shell as 22', async () => {
     test.skip(screen.page === null, 'UI-53 opened no session')
-    test.setTimeout(10 * 60_000)
     const page = await pageOf('tenant')
     expect(page, 'the page of UI-53').toBe(screen.page)
     expect(screen.hintBeforeConnect, 'no key hint before Connect').toBe(0)
     await expect(page.getByText(SCREEN.en.keysHint, { exact: true })).toHaveCount(1)
     await expect(page.getByText(SCREEN.en.keysHint, { exact: true })).toBeVisible()
 
-    await typeLine('seq 200 > /tmp/ui57')
-    await typeLine('vim -u NONE /tmp/ui57')
-    await sleep(1_500)
-    const terminal = page.getByLabel(SCREEN.en.terminal, { exact: true })
-    await terminal.hover()
-    for (let notch = 0; notch < 5; notch++) {
-      await page.mouse.wheel(0, 100)
-      await sleep(200)
-    }
-    let mark = screen.received.length
-    await page.keyboard.type(":echo line('.')")
-    await page.keyboard.press('Enter')
-    const echoed = await until(() => /(^|[^0-9])(\d+)\s*$/.test(screen.received.slice(mark).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, ' ')), 10_000)
-    const line = screen.received.slice(mark).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, ' ').match(/(\d+)\s*$/)
-    log(`UI-57 vim line after 5 wheel notches: ${line?.[1]} (seen ${echoed})`)
-    expect(Number(line?.[1] ?? '0'), 'the wheel moved the cursor down').toBeGreaterThan(1)
-    await page.screenshot({ path: `${RESULTS}/UI-57-vim-wheel.png` })
-    await page.keyboard.type(':q')
-    await page.keyboard.press('Enter')
-    await sleep(1_000)
+    await inSession('UI-57', async () => {
+      await typeLine('rm -f /tmp/.ui57.sw?; seq 200 > /tmp/ui57')
+      await typeLine('vim -u NONE /tmp/ui57')
+      await sleep(1_500)
+      const terminal = page.getByLabel(SCREEN.en.terminal, { exact: true })
+      await terminal.hover()
+      for (let notch = 0; notch < 5; notch++) {
+        await page.mouse.wheel(0, 100)
+        await sleep(200)
+      }
+      let mark = screen.received.length
+      await page.keyboard.type(":echo line('.')")
+      await page.keyboard.press('Enter')
+      const echoed = await until(() => /(^|[^0-9])(\d+)\s*$/.test(screen.received.slice(mark).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, ' ')), 10_000)
+      const line = screen.received.slice(mark).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, ' ').match(/(\d+)\s*$/)
+      log(`UI-57 vim line after 5 wheel notches: ${line?.[1]} (seen ${echoed})`)
+      expect(Number(line?.[1] ?? '0'), 'the wheel moved the cursor down').toBeGreaterThan(1)
+      await page.screenshot({ path: `${RESULTS}/UI-57-vim-wheel.png` })
+      await page.keyboard.type(':q')
+      await page.keyboard.press('Enter')
+      await sleep(1_000)
 
-    mark = await typeLine(`python3 -c "import sys,tty; tty.setraw(0); print('RAW'+'MODE', flush=True); print(ord(sys.stdin.read(1)))"; stty sane`)
-    expect(await until(() => /[\r\n]RAWMODE\r?\n/.test(screen.received.slice(mark)), 15_000), 'raw mode is on').toBe(true)
-    const afterRaw = screen.received.length
-    await page.keyboard.press('Control+V')
-    const got = await until(() => /(^|[^0-9])22\r?\n/.test(screen.received.slice(afterRaw)), 15_000)
-    log(`UI-57 Ctrl+V → ${JSON.stringify(screen.received.slice(afterRaw).slice(0, 60))}`)
-    expect(got, 'Ctrl+V reaches the shell as byte 22').toBe(true)
-    await page.screenshot({ path: `${RESULTS}/UI-57-en-hint.png` })
-    await consoleRegion().getByRole('button', { name: SCREEN.en.disconnect, exact: true }).click()
+      mark = await typeLine(`python3 -c "import sys,tty; tty.setraw(0); print('RAW'+'MODE', flush=True); print(ord(sys.stdin.read(1)))"; stty sane`)
+      expect(await until(() => /[\r\n]RAWMODE\r?\n/.test(screen.received.slice(mark)), 15_000), 'raw mode is on').toBe(true)
+      const afterRaw = screen.received.length
+      await page.keyboard.press('Control+V')
+      const got = await until(() => /(^|[^0-9])22\r?\n/.test(screen.received.slice(afterRaw)), 15_000)
+      log(`UI-57 Ctrl+V → ${JSON.stringify(screen.received.slice(afterRaw).slice(0, 60))}`)
+      expect(got, 'Ctrl+V reaches the shell as byte 22').toBe(true)
+      await page.screenshot({ path: `${RESULTS}/UI-57-en-hint.png` })
+    })
+    await leaveSession('en')
 
     await useLanguage(page, `/vms/${vmId}`, 'vi')
     await page.getByRole('tab', { name: 'Console', exact: true }).click()
@@ -1114,7 +1197,7 @@ test.describe.serial('portal-ui vm: console password, stop timeout panel and Con
     await expect(page.getByText(SCREEN.vi.keysHint, { exact: true })).toHaveCount(1)
     await expect(page.getByText(SCREEN.vi.keysHint, { exact: true })).toBeVisible()
     await page.screenshot({ path: `${RESULTS}/UI-57-vi-hint.png` })
-    await consoleRegion().getByRole('button', { name: SCREEN.vi.disconnect, exact: true }).click()
+    await leaveSession('vi')
     await page.goto(PORTAL + '/', { waitUntil: 'networkidle' })
     if (screen.viewport !== null) {
       await page.setViewportSize(screen.viewport)

@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Tests of count-cases.py. Run: python3 test_count_cases.py"""
+import contextlib
 import importlib.util
+import io
 import pathlib
+import tempfile
 import unittest
 
 _spec = importlib.util.spec_from_file_location(
@@ -113,6 +116,85 @@ class TwoLanes(unittest.TestCase):
     def test_the_order_of_the_logs_does_not_matter(self):
         a, b = count_cases.log_marks(self.LANE_A), count_cases.log_marks(self.LANE_B)
         self.assertEqual(count_cases.merge_marks([a, b]), count_cases.merge_marks([b, a]))
+
+
+class RerunTest(unittest.TestCase):
+    """A re-run's log beside the main job's."""
+
+    def line(self, mark, title):
+        return "  %s  1 [chromium] › e2e/firewall.spec.ts:84:7 › firewall › %s (1s)\n" % (mark, title)
+
+    def merged(self, *logs):
+        return count_cases.merge_marks([count_cases.log_marks(log) for log in logs])
+
+    def test_a_pass_of_a_rerun_beats_the_skip_of_the_main_job_in_either_order(self):
+        skipped, passed = self.line("-", "FW-01 rule"), self.line("✓", "FW-01 rule")
+        self.assertEqual(self.merged(skipped, passed), {"FW-01": "pass"})
+        self.assertEqual(self.merged(passed, skipped), {"FW-01": "pass"})
+
+    def test_a_fail_of_any_log_stays_the_worst(self):
+        failed, passed, skipped = self.line("✘", "FW-01 rule"), self.line("✓", "FW-01 rule"), self.line("-", "FW-01 rule")
+        self.assertEqual(self.merged(failed, passed), {"FW-01": "fail"})
+        self.assertEqual(self.merged(skipped, passed, failed), {"FW-01": "fail"})
+
+    def test_within_one_log_a_skipped_part_still_makes_the_case_a_skip(self):
+        self.assertEqual(self.merged(self.line("✓", "FW-01 one half") + self.line("-", "FW-01 the other half")), {"FW-01": "skip"})
+
+
+class HoldTest(unittest.TestCase):
+    """Cases that wait on a HOLD the agent answers, read from the specs."""
+
+    SPECS = {
+        "phase4/host.spec.ts": """
+async function hold(step: string): Promise<boolean> {
+  return true
+}
+test('FW-01 the agent\\'s step', async () => {
+  if (!await hold('fw01-before', { a: 1 })) {
+  }
+})
+test('FW-02 no agent here', async () => {
+  const threshold = limit(3) // no hold in it
+})
+""",
+        "backup/restore/restore.spec.ts": """
+async function askUrl(step: string): Promise<void> {
+  await hold(step, {})
+}
+test('SMOKE-01 through a helper', async () => {
+  await askUrl('smoke01')
+})
+test('SMOKE-02 nothing', async () => {})
+test('a set-up with no ID', async () => {
+  await hold('fw03-before', {})
+})
+""",
+    }
+
+    def write(self, tmp):
+        root = pathlib.Path(tmp)
+        for name, text in self.SPECS.items():
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_text(text, encoding="utf-8")
+        (root / "plan.md").write_text(PLAN, encoding="utf-8")
+        return root
+
+    def test_a_case_waits_on_a_hold_by_its_test_by_a_helper_or_by_the_name_of_the_step(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(count_cases.hold_ids(self.write(tmp), {"FW", "SMOKE"}), {"FW-01", "SMOKE-01", "FW-03"})
+
+    def test_the_unseen_and_the_skipped_lists_mark_them(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.write(tmp)
+            log = root / "runner.log"
+            log.write_text("  -  1 [chromium] › a.spec.ts:1:1 › x › FW-01 step\n  -  2 [chromium] › a.spec.ts:1:1 › x › FW-02 other\n",
+                           encoding="utf-8")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                count_cases.main(["--plan", str(root / "plan.md"), str(log)])
+            self.assertIn("skip firewall: FW-01(hold) FW-02\n", out.getvalue())
+            self.assertIn("unseen firewall: FW-03(hold) FW-04\n", out.getvalue())
+            self.assertIn("unseen smoke: SMOKE-01(hold) SMOKE-02\n", out.getvalue())
 
 
 if __name__ == "__main__":

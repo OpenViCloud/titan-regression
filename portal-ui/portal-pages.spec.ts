@@ -76,7 +76,8 @@ test.describe.serial('portal-ui pages', () => {
   // OpenViCloud/titan-cloud-console:portal/src/components/vm/VmConnectPanel.tsx (VmConnectPanel: a section named vmConnect.title; the CLI
   // row `openvicloud vm ssh <name>` with a Copy button named vmConnect.copyCli; the IPv6 row `ssh ubuntu@<address>` or, on a
   // network without a public /64, vmDetail.notEnabled with no Copy button) · OpenViCloud/titan-cloud-console:portal/src/i18n/en.ts,
-  // OpenViCloud/titan-cloud-console:portal/src/i18n/vi.ts (vmConnect). The run network has no public IPv6 (UI-16 measures the IPv6 row).
+  // OpenViCloud/titan-cloud-console:portal/src/i18n/vi.ts (vmConnect). The run network has no public IPv6: the IPv6 row of a VM that has an
+  // address is measured under the same ID in portal-ipv6.spec.ts, on UI-16's VM.
   test('UI-52 the Connect panel of the VM page shows the CLI command, copies it, and says Not enabled for public IPv6, in English then Vietnamese', async () => {
     const vm = await get('tenant', `/v1/tenant/vms/${vmId}`)
     const page = await pageOf('tenant')

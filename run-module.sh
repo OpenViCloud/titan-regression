@@ -12,7 +12,8 @@
 # with no <ID>-*.png. The first line of each system log names its lane (REGRESSION_LANE: a, b, or sequential for a module
 # run by hand): those pods' logs also hold the other lane's requests. The first line names the runner's git blob, so evidence/ never needs a copy of this script.
 # For modules cli and terraform-provider, pass the binary built for the node's architecture (the openvicloud CLI, or
-# `go test -c` of the provider): it is copied into the pod as /work/bin/openvicloud when the runner logs BINARY_WAIT.
+# `go test -c` of the provider): it is copied into the pod as /work/bin/openvicloud when the runner logs BINARY_WAIT, up to
+# three times until its sha256 there is the local one.
 #
 # Usage:  bash run-module.sh <kubeconfig> <src tree> <module> <label> <work dir> <log dir> [binary]
 #   <kubeconfig>  ~/.kube/titan-prd.yaml (prd) or ~/.lima/titan-k3s/copied-from-guest/kubeconfig.yaml (dev)
@@ -40,7 +41,11 @@ if [ "$#" -lt 6 ] || [ "$#" -gt 7 ]; then
 fi
 kc="$1"; src="$2"; module="$3"; label="$4"; out="$5"; logs_dir="$6"; bin="${7:-}"
 lane="${REGRESSION_LANE:-sequential}"   # run-lanes.py sets a/b; a module run by hand is the sequential run
-k() { kubectl --kubeconfig "$kc" "$@"; }
+runner_dir="$(cd "$(dirname "$0")" && pwd)"
+# kubectl_retry.py tries a call again when the connection to the API server failed. Its notes go to this script's own
+# stderr (descriptor 3), so none lands in runner.log or a system log.
+exec 3>&2
+k() { python3 "$runner_dir/kubectl_retry.py" --note-fd 3 --kubeconfig "$kc" "$@"; }
 # Each environment names its namespaces its own way: the runner's is where CronJob titan-regression is, the apps' where
 # Deployment control-plane runs. Exactly one of each, or the run stops before it creates anything.
 namespace_of() {
@@ -217,9 +222,8 @@ roll_control_plane() {
   echo "BIL-25 roll window end $(date -u +%Y-%m-%dT%H:%M:%SZ): $rolls roll(s) of deployment/control-plane; meter Jobs seen: $(awk '!/^#/{print $1}' "$file" | sort -u | wc -l | tr -d ' ')"
 }
 
-runner_dir="$(cd "$(dirname "$0")" && pwd)"
 runner_state="clean"
-if ! git -C "$runner_dir" diff --quiet HEAD -- "$runner_dir/run-module.sh"; then runner_state="dirty"; fi
+if ! git -C "$runner_dir" diff --quiet HEAD -- "$runner_dir/run-module.sh" "$runner_dir/kubectl_retry.py"; then runner_state="dirty"; fi
 echo "runner: run-module.sh blob=$(git -C "$runner_dir" hash-object "$runner_dir/run-module.sh") head=$(git -C "$runner_dir" rev-parse --short HEAD) $runner_state"
 echo "cluster: $(k config view --minify -o 'jsonpath={.clusters[0].cluster.server}')"
 echo "module: $name specs: $spec_dir job: $job cronjob: $cronjob start: $(date -u +%H:%M:%S)"
@@ -298,11 +302,15 @@ while true; do
   if [ -n "$bin" ] && [ "$copied" = 0 ]; then
     if grep -q BINARY_WAIT <<< "$logs"; then
       k -n "$ns" exec "$pod" -- mkdir -p /work/bin
-      k -n "$ns" cp "$bin" "$pod:/work/bin/openvicloud" >/dev/null
-      remote="$(k -n "$ns" exec "$pod" -- sha256sum /work/bin/openvicloud | cut -d' ' -f1)"
       local_sum="$(shasum -a 256 "$bin" | cut -d' ' -f1)"
-      echo "binary sha256 pod=$remote local=$local_sum"
-      if [ "$remote" != "$local_sum" ]; then echo "BINARY_SHA_MISMATCH — job kept"; exit 1; fi
+      # kubectl cp can cut a file short and exit 0.
+      for copy in 1 2 3; do
+        k -n "$ns" cp "$bin" "$pod:/work/bin/openvicloud" >/dev/null
+        remote="$(k -n "$ns" exec "$pod" -- sha256sum /work/bin/openvicloud | cut -d' ' -f1)"
+        echo "binary sha256 pod=$remote local=$local_sum (copy $copy)"
+        if [ "$remote" = "$local_sum" ]; then break; fi
+      done
+      if [ "$remote" != "$local_sum" ]; then echo "BINARY_SHA_MISMATCH after 3 copies — job kept"; exit 1; fi
       k -n "$ns" exec "$pod" -- chmod +x /work/bin/openvicloud
       k -n "$ns" exec "$pod" -- touch /work/bin/openvicloud.ready
       copied=1
