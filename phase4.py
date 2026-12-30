@@ -28,6 +28,7 @@ evidence as `[HH:MM:SSZ]` / `$ <command>` / output / `exit=<n>`.
     python3 phase4.py bak28 --kubeconfig <kc> --job <job> --log <file> [--every 5] [--backup-minutes 25]
     python3 phase4.py bak30 --kubeconfig <kc> --job <job> --control <socket> --target <user@host> --log <file>
     python3 phase4.py bak36 --kubeconfig <kc> --job <job> --log <file> [--every 5] [--backup-minutes 25] [--meter-minutes 15]
+    python3 phase4.py fn-url --kubeconfig <kc> --job <job> --function-kubeconfig <kc of the function cluster> --log <file>
     python3 phase4.py disconnect --control <socket> --target <user@host>
 
 load-key starts an ssh-agent of its own on <dir>/agent.sock (<dir> mode 0700) and pipes the stdout of the secret command
@@ -62,6 +63,12 @@ control packet that did not arrive (FW-08), stops it with exit 1 and no answer.
 cln02 has no HOLD. cli10 answers HOLD cli10 of cli/edge: the session of CLI-10 from this machine, the token only in
 OPENVICLOUD_TOKEN; last line L_CLI10=PASS (exit 0, go) | FAIL <what> (exit 1, go) | NOT_COVERED <why> (exit 4,
 skip-cli10: the token or the key could not be copied out of the pod).
+
+fn-url answers HOLD fn30, then HOLD fn31, of function/portal (FUNC-30, FUNC-31, titan-ops
+features/ovc-function/design.md#function-url): the runner pod has no route to a dev function URL, so this machine calls
+it through the ClusterIP of service kourier in kourier-system with the URL's host as Host, writes status, headers and body
+as JSON into the file of the pod the hold names, and answers go; the spec checks them. Last line FN_URL=CALLED (exit 0) |
+NOT_COVERED <why> (exit 4, skip: no ClusterIP, or the file could not be written).
 
 bak20 answers HOLD bak20 of backup/command-wait (BAK-20, titan-ops features/provider/design.md#tenant-lane): it reads the
 held VM's rows of core.provider_commands (psql SELECT in the titan-db primary pod, read only), creates a Job from CronJob
@@ -122,6 +129,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.parse
 import types
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -679,6 +687,7 @@ def cmd_sample(args):
 
 # The HOLDs of backup/restore, in the order its spec logs them.
 RESTORE_HOLDS = ("bak28", "bak30-before", "bak30-after", "bak36")
+FN_HOLDS = ("fn30", "fn31")
 
 
 def wait_for(kube, step, minutes):
@@ -690,7 +699,7 @@ def wait_for(kube, step, minutes):
     while True:
         text = kube.logs()
         held = pending_hold(text)
-        if step in RESTORE_HOLDS and "RESULTS_READY" in text:
+        if step in RESTORE_HOLDS + FN_HOLDS and "RESULTS_READY" in text:
             print(f"the runner finished with no HOLD {step} pending")
             return None
         if held and held[0] not in earlier:
@@ -850,6 +859,57 @@ def cmd_cli10(args):
     if answered != 0:
         return answered
     return 0 if verdict.endswith("PASS") else 1
+
+
+def http_answer(raw):
+    """{status, headers (lower case), body} of what `curl -i` printed; an informational 1xx block before it is dropped."""
+    head, _, body = raw.partition("\r\n\r\n")
+    while re.match(r"HTTP/\S+ 1\d\d", head):
+        head, _, body = body.partition("\r\n\r\n")
+    lines = head.split("\r\n")
+    status = re.match(r"HTTP/\S+ (\d{3})", lines[0])
+    headers = {}
+    for line in lines[1:]:
+        name, _, value = line.partition(":")
+        headers[name.strip().lower()] = value.strip()
+    return {"status": int(status.group(1)) if status else 0, "headers": headers, "body": body}
+
+
+def cmd_fn_url(args):
+    """The two calls of function/portal to the function's URL, from this machine; the verdict is the spec's."""
+    kube = Kube(args.kubeconfig, args.job)
+    log = Log(args.log, f"phase4.py fn-url · job {args.job}")
+
+    def not_covered(step, why):
+        answered = answer(kube, step, "skip", log)
+        print(f"FN_URL=NOT_COVERED {why}")
+        return answered or 4
+
+    for step in FN_HOLDS:
+        facts = wait_for(kube, step, args.timeout_minutes)
+        if facts is None:
+            return 2
+        service = ["kubectl", "--kubeconfig", args.function_kubeconfig, "get", "svc", "kourier", "-n", "kourier-system", "-o",
+                   "jsonpath={.spec.clusterIP}"]
+        out = subprocess.run(service, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        address = out.stdout.strip()
+        log.entry(" ".join(service), out.stdout + out.stderr, out.returncode)
+        if out.returncode != 0 or not address:
+            return not_covered(step, "no ClusterIP of service kourier")
+        host = urllib.parse.urlsplit(facts["url"]).netloc
+        curl = ["curl", "-sS", "-i", "-m", str(args.call_seconds), "-H", f"Host: {host}", f"http://{address}{facts['path']}"]
+        out = subprocess.run(curl, capture_output=True, stdin=subprocess.DEVNULL)
+        raw = out.stdout.decode("utf-8", "replace")
+        log.entry(" ".join(curl), raw + out.stderr.decode("utf-8", "replace"), out.returncode)
+        wrote = kube.exec_pod("sh", "-c", 'cat > "$1"', "sh", facts["file"], input=json.dumps(http_answer(raw)))
+        if wrote.returncode != 0:
+            log.entry(f"write {facts['file']} in the pod", wrote.stderr, wrote.returncode)
+            return not_covered(step, f"could not write {facts['file']} in the pod")
+        answered = answer(kube, step, "go", log)
+        if answered != 0:
+            return answered
+    print("FN_URL=CALLED")
+    return 0
 
 
 BACKUP_CRONJOB = "control-plane-job-backup-schedule"
@@ -1703,6 +1763,13 @@ def main(argv=None):
     p.add_argument("--seconds", type=int, default=330, help="the session's silence (CLI-10: 330)")
     p.add_argument("--timeout-minutes", type=float, default=80)
     p.set_defaults(func=cmd_cli10)
+    p = sub.add_parser("fn-url")
+    kube_args(p)
+    p.add_argument("--function-kubeconfig", required=True, help="of the function cluster, on this machine")
+    p.add_argument("--log", required=True)
+    p.add_argument("--call-seconds", type=int, default=90, help="of one call: an instance may start for it")
+    p.add_argument("--timeout-minutes", type=float, default=60, help="until each of the two HOLDs")
+    p.set_defaults(func=cmd_fn_url)
     p = sub.add_parser("bak20")
     kube_args(p)
     p.add_argument("--log", required=True)
