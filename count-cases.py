@@ -3,9 +3,13 @@
 
 Every row of plan.md that opens with `| <ID>` (`| VM-20 (host) |` too) belongs to the module named by the first word of the `## ` heading above it. A runner
 log line `✓|✘|-  <n> [chromium] › … › <title>` marks every ID in its title; `X-01..03` and `X-01…03` mark X-01, X-02,
-X-03; a word shaped like an ID whose prefix no plan row has (`UTF-8`) is no ID. An ID with several tests takes its
-worst mark (fail, then skip, then pass). IDs with no line are printed per module: the report sorts them by hand into
-PASS measured elsewhere, NOT COVERED or N/A.
+X-03; a word shaped like an ID whose prefix no plan row has (`UTF-8`) is no ID. An ID with several tests in one log takes
+its worst mark there (fail, then skip, then pass). Over several logs a fail stays the worst and a pass beats a skip, in
+any order: give a re-run's log beside the main job's, and its ✓ counts where the main job skipped the case.
+The skipped IDs and those with no line are printed per module: the report sorts them by hand into PASS measured elsewhere,
+NOT COVERED or N/A. `<ID>(hold)` there is a case that waits on a HOLD the agent answers (README §Phase 4), read from the
+specs beside plan.md: a test that calls hold(), itself or through a function of its file, and the ID a step's name
+spells (`bak30-before`: BAK-30).
 
 Usage:  python3 count-cases.py [--plan plan.md] <runner.log>...
 """
@@ -20,6 +24,10 @@ RESULT = re.compile(r"^\s+(✓|✘|-)\s+\d+\s+\[[^\]]+\]\s+›\s+(.*)$")
 ID = re.compile(r"\b([A-Z]+)-(\d+)(?:(?:\.\.|…)(\d+))?")
 MARK = {"✓": "pass", "✘": "fail", "-": "skip"}
 WORST_FIRST = ["fail", "skip", "pass"]
+WORST_FIRST_OVER_LOGS = ["fail", "pass", "skip"]
+TEST_START = re.compile(r"\btest\(\s*(['\"`])(.*?)(?<!\\)\1")
+FUNCTION = re.compile(r"^( *)(?:export )?(?:async )?function (\w+)\(.*?^\1\}", re.M | re.S)
+HOLD_STEP = re.compile(r"\bhold\(\s*'([a-z]+)(\d+)")
 
 
 def plan_ids(text):
@@ -76,14 +84,30 @@ def log_marks(text, prefixes=None):
 
 
 def merge_marks(per_log):
-    """One {ID: mark} from many logs (the two lanes', a re-run's): worst mark per ID."""
+    """One {ID: mark} from many logs (the two lanes', a re-run's): fail, else pass, else skip."""
     marks = {}
     for log in per_log:
         for case_id, mark in log.items():
             old = marks.get(case_id)
-            if old is None or WORST_FIRST.index(mark) < WORST_FIRST.index(old):
+            if old is None or WORST_FIRST_OVER_LOGS.index(mark) < WORST_FIRST_OVER_LOGS.index(old):
                 marks[case_id] = mark
     return marks
+
+
+def hold_ids(root, prefixes):
+    """The IDs that wait on a HOLD, read from every spec under root."""
+    found = set()
+    for spec in sorted(pathlib.Path(root).glob("**/*.spec.ts")):
+        source = re.sub(r"(?m)(^|\s)//.*", r"\1", spec.read_text(encoding="utf-8"))
+        holders = {"hold"} | {f.group(2) for f in FUNCTION.finditer(source) if re.search(r"\bhold\(", f.group(0))}
+        waits = re.compile(r"\b(?:%s)\(" % "|".join(sorted(holders)))
+        starts = list(TEST_START.finditer(source))
+        for start, after in zip(starts, starts[1:] + [None]):
+            if waits.search(source[start.end():after.start() if after else len(source)]):
+                found.update(ids_in(start.group(2), prefixes))
+        for step in HOLD_STEP.finditer(source):
+            found.update(ids_in(step.group(1).upper() + "-" + step.group(2), prefixes))
+    return found
 
 
 def tally(modules, marks):
@@ -126,8 +150,14 @@ def main(argv):
             total[key] += row[key]
     print("%-20s %5d %5d %5d %5d %7d" % ("TOTAL", total["plan"], total["pass"], total["fail"], total["skip"],
                                          total["unseen"]))
-    for module, ids in unseen.items():
-        print("unseen %s: %s" % (module, " ".join(ids)))
+    held = hold_ids(pathlib.Path(args.plan).resolve().parent, prefixes)
+    skipped = {}
+    for module, ids in modules.items():
+        skipped[module] = [case_id for case_id in ids if marks.get(case_id) == "skip"]
+    for word, per_module in (("skip", skipped), ("unseen", unseen)):
+        for module, ids in per_module.items():
+            if ids:
+                print("%s %s: %s" % (word, module, " ".join(i + "(hold)" if i in held else i for i in ids)))
     if extra:
         print("in logs, not in plan: " + " ".join(extra))
     return 0

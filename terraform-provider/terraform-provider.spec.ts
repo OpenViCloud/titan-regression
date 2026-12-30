@@ -17,6 +17,8 @@ import { newSecret } from './token'
 // one more cleanup job, which sweeps them.
 // TFP-04 and TFP-08 are by hand.
 const BINARY = '/work/bin/openvicloud'
+// Without a version, terraform-plugin-testing asks checkpoint-api.hashicorp.com for the latest one at run time.
+const TERRAFORM_VERSION = '1.17.3'
 const secret = newSecret()
 let tokenId = ''
 
@@ -69,7 +71,8 @@ test('TFP-01..03, TFP-05..07, TFP-09..10 the provider acceptance tests pass agai
       cwd: '/work/tfacc',
       env: {
         PATH: process.env.PATH, HOME: '/work', TMPDIR: '/work/tfacc',
-        TF_ACC: '1', OPENVICLOUD_API_URL: API, OPENVICLOUD_TOKEN: secret, OPENVICLOUD_TEST_CLUSTER: clusterId,
+        TF_ACC: '1', TF_ACC_TERRAFORM_VERSION: TERRAFORM_VERSION,
+        OPENVICLOUD_API_URL: API, OPENVICLOUD_TOKEN: secret, OPENVICLOUD_TEST_CLUSTER: clusterId,
       },
     })
     // Masked once at the end: a secret split across two chunks would pass a per-chunk mask.

@@ -29,6 +29,7 @@ _spec.loader.exec_module(phase4)
 # `.status.active` of FAKE_CRONJOB_ACTIVE (unset: none); `get pods -l <the titan-db primary>` is titan-db-1.
 # kubectl `exec … openssl` prints FAKE_OPENSSL (unset ⇒ exit 127, no openssl); `exec -i … grep` counts the stdin lines
 # holding FAKE_POD_PASSWORD, the pod's password file, which no argument carries.
+# FAKE_ERRORS {text: [stderr, …]}: a kubectl call holding the text fails with the next stderr while there is one.
 FAKE_KUBECTL = textwrap.dedent('''\
     #!/usr/bin/env python3
     import json, os, pathlib, sys
@@ -40,6 +41,13 @@ FAKE_KUBECTL = textwrap.dedent('''\
         args = args[2:]
     if args[:1] == ["-n"]:
         args = args[2:]
+    for index, (text, errors) in enumerate(json.loads(os.environ.get("FAKE_ERRORS", "{}")).items()):
+        counter = state / f"errors-{index}"
+        n = int(counter.read_text()) if counter.exists() else 0
+        if text in " ".join(args) and n < len(errors):
+            counter.write_text(str(n + 1))
+            print(errors[n], file=sys.stderr)
+            sys.exit(1)
     def items(*names):
         print(json.dumps({"items": [{"metadata": {"name": n, "namespace": "ns-" + n}} for n in names]}))
     if args[:2] == ["get", "cronjob"] and len(args) > 2 and not args[2].startswith("-"):
@@ -184,7 +192,7 @@ def run(*args, **env_extra):
     env = {k: v for k, v in os.environ.items() if not k.startswith("FAKE_")}
     extra = env_extra.pop("FAKE_EXTRA_PATH", "")
     env.update(PATH=":".join(filter(None, [extra, str(bin_dir), os.environ["PATH"]])), FAKE_STATE=str(state),
-               PHASE4_POLL_SECONDS="0", **env_extra)
+               PHASE4_POLL_SECONDS="0", KUBECTL_RETRY_SECONDS="0", **env_extra)
     args = [a.replace("{tmp}", str(tmp)) for a in args]
     result = subprocess.run([sys.executable, str(HERE / "phase4.py"), *args], env=env, capture_output=True, text=True,
                             timeout=60, stdin=subprocess.DEVNULL)
@@ -274,6 +282,33 @@ class AnswerTest(unittest.TestCase):
         self.assertEqual(code, 2, out)
         self.assertIn("vm28-limit", out)
         self.assertFalse((state / "pod").exists())
+
+
+class ConnectionRetryTest(unittest.TestCase):
+    """kubectl_retry.py holds the rules (test_kubectl_retry.py); here, that phase4.py's kubectl calls go through it."""
+
+    TIMEOUT = "Unable to connect to the server: dial tcp 192.0.2.1:6443: i/o timeout"
+    CUT = "Unable to connect to the server: read tcp 192.0.2.2:50000->192.0.2.1:6443: read: i/o timeout"
+
+    def go(self, errors):
+        return run("go", "setup", *KUBE, FAKE_LOG_0=HOLD_SETUP, FAKE_LOG_AFTER_TOUCH=HOLD_SETUP + "\n" + GO_SETUP,
+                   FAKE_ERRORS=json.dumps(errors))
+
+    def test_a_read_and_the_answer_survive_a_timeout_before_the_request_left(self):
+        code, out, calls, state = self.go({"get cronjob": [self.TIMEOUT], "logs": [self.CUT], "touch": [self.TIMEOUT] * 2})
+        self.assertEqual(code, 0, out)
+        self.assertEqual(calls.count("go-setup"), 3)
+        self.assertTrue((state / "pod" / "go-setup").exists())
+
+    def test_an_exec_that_may_have_run_is_not_run_twice(self):
+        code, out, calls, _ = self.go({"touch": [self.CUT]})
+        self.assertNotEqual(code, 0, out)
+        self.assertEqual(calls.count("go-setup"), 1)
+
+    def test_another_error_is_not_tried_again(self):
+        code, out, calls, _ = self.go({"get cronjob": ["Error from server (Forbidden): cronjobs.batch is forbidden"]})
+        self.assertNotEqual(code, 0, out)
+        self.assertEqual(calls.count("get cronjob"), 1)
 
 
 class HostTest(unittest.TestCase):

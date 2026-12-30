@@ -15,6 +15,8 @@ HERE = pathlib.Path(__file__).resolve().parent
 # FAKE_DONE_READS phases have been read. FAKE_LOGS `<n>:<line>;…` adds each line to the pod's log once n phases have been
 # read; a call holding the text FAKE_FAIL exits 1. The copy of /work/results writes FAKE_FIRST_COPY into a.txt, a copy of
 # one file FAKE_RECOPY (both default to the pod's content); FAKE_LOCAL_EXTRA adds b.txt, a file the pod does not list. Applications and the worker answer as on dev.
+# FAKE_ERRORS {text: [stderr, …]}: a call holding the text fails with the next stderr while there is one. The n-th read of the
+# binary's sha256 in the pod prints the n-th of FAKE_BINARY_SUMS (the last repeats).
 FAKE_KUBECTL = textwrap.dedent('''\
     #!/usr/bin/env python3
     import json, os, pathlib, sys
@@ -28,6 +30,13 @@ FAKE_KUBECTL = textwrap.dedent('''\
         args = args[2:]
     if os.environ.get("FAKE_FAIL") and os.environ["FAKE_FAIL"] in " ".join(args):
         sys.exit(1)
+    for index, (text, errors) in enumerate(json.loads(os.environ.get("FAKE_ERRORS", "{}")).items()):
+        counter = state / f"errors-{index}"
+        n = int(counter.read_text()) if counter.exists() else 0
+        if text in " ".join(args) and n < len(errors):
+            counter.write_text(str(n + 1))
+            print(errors[n], file=sys.stderr)
+            sys.exit(1)
 
     def phase_reads():
         counter = state / "phase-reads"
@@ -56,7 +65,7 @@ FAKE_KUBECTL = textwrap.dedent('''\
         phases = os.environ["FAKE_PHASES"].split(",")
         phase = phases[min(n, len(phases) - 1)]
         if not phase:
-            print("Unable to connect to the server: EOF", file=sys.stderr)
+            print("Error from server: etcdserver: request timed out", file=sys.stderr)
             sys.exit(1)
         print(json.dumps({"status": {"phase": phase}}))
     elif args[:2] == ["create", "configmap"]:
@@ -72,6 +81,12 @@ FAKE_KUBECTL = textwrap.dedent('''\
         if "test" in args:
             reads = state / "phase-reads"
             sys.exit(0 if int(reads.read_text()) >= int(os.environ["FAKE_DONE_READS"]) else 1)
+        if args[-1] == "/work/bin/openvicloud" and "sha256sum" in args:
+            counter = state / "binary-sums"
+            n = int(counter.read_text()) if counter.exists() else 0
+            counter.write_text(str(n + 1))
+            sums = os.environ["FAKE_BINARY_SUMS"].split(",")
+            print(sums[min(n, len(sums) - 1)] + "  /work/bin/openvicloud")
         if "sh" in args:
             print("5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03  ./a.txt")
     elif args[:1] == ["cp"] and args[1].endswith(":/work/results"):
@@ -79,6 +94,8 @@ FAKE_KUBECTL = textwrap.dedent('''\
         (pathlib.Path(args[2]) / "a.txt").write_text(os.environ.get("FAKE_FIRST_COPY", "hello\\n"))
         if os.environ.get("FAKE_LOCAL_EXTRA"):
             (pathlib.Path(args[2]) / "b.txt").write_text("only here\\n")
+    elif args[:1] == ["cp"] and args[2].endswith(":/work/bin/openvicloud"):
+        pass
     elif args[:1] == ["cp"]:
         pathlib.Path(args[2]).write_text(os.environ.get("FAKE_RECOPY", "hello\\n"))
     elif args[:1] == ["logs"]:
@@ -104,9 +121,10 @@ FAKE_KUBECTL = textwrap.dedent('''\
 ''')
 
 
-def run(phases, done_reads=0, earlier=None, **extra_env):
+def run(phases, done_reads=0, earlier=None, binary=None, keep_runner_log=None, **extra_env):
     """(exit code, output, kubectl calls) of one run-module.sh run of module `mod` against the fake. `earlier` maps a path
-    under <work dir> to text an earlier run left there."""
+    under <work dir> to text an earlier run left there; `binary` is the content of the [binary] argument's file; `keep_runner_log`
+    is where the run's runner.log is copied to."""
     with tempfile.TemporaryDirectory() as tmp:
         tmp = pathlib.Path(tmp)
         bin_dir, state, src = tmp / "bin", tmp / "state", tmp / "src"
@@ -121,16 +139,21 @@ def run(phases, done_reads=0, earlier=None, **extra_env):
         (bin_dir / "sleep").write_text("#!/bin/sh\nexit 0\n")
         for f in bin_dir.iterdir():
             f.chmod(0o755)
+        arguments = [str(tmp / "kubeconfig"), str(src), "mod", "t1", str(tmp / "out"), str(tmp / "logs")]
+        if binary is not None:
+            (tmp / "openvicloud").write_text(binary)
+            arguments.append(str(tmp / "openvicloud"))
         env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", FAKE_STATE=str(state), FAKE_PHASES=phases,
-                   FAKE_DONE_READS=str(done_reads), **extra_env)
+                   FAKE_DONE_READS=str(done_reads), KUBECTL_RETRY_SECONDS="0", **extra_env)
         env.pop("REGRESSION_WORKER_APPS", None) if "REGRESSION_WORKER_APPS" not in extra_env else None
         env.pop("REGRESSION_CP_ROLL_SECONDS", None) if "REGRESSION_CP_ROLL_SECONDS" not in extra_env else None
         env.pop("REGRESSION_PHASE4_KEYS", None) if "REGRESSION_PHASE4_KEYS" not in extra_env else None
         env.pop("REGRESSION_GREP", None) if "REGRESSION_GREP" not in extra_env else None
         result = subprocess.run(
-            ["bash", str(HERE / "run-module.sh"), str(tmp / "kubeconfig"), str(src), "mod", "t1",
-             str(tmp / "out"), str(tmp / "logs")],
+            ["bash", str(HERE / "run-module.sh"), *arguments],
             env=env, capture_output=True, text=True, timeout=60)
+        if keep_runner_log is not None:
+            keep_runner_log.write_text((tmp / "out" / "runner.log").read_text())
         calls = [c.split(" ", 2)[2] for c in (state / "calls").read_text().splitlines()]
         return result.returncode, result.stdout + result.stderr, "\n".join(calls)
 
@@ -357,6 +380,86 @@ class ResultCopyTest(unittest.TestCase):
         self.assertIn("SHA256_MISMATCH", out)
         self.assertNotIn("delete job", calls)
         self.assertEqual(code, 1, out)
+
+
+TIMEOUT = "Unable to connect to the server: dial tcp 192.0.2.1:6443: i/o timeout"
+CUT = 'error: error when creating "STDIN": Post "https://192.0.2.1:6443/apis/batch/v1/namespaces/regression/jobs": EOF'
+EXISTS = 'Error from server (AlreadyExists): error when creating "STDIN": jobs.batch "regression-mod-t1" already exists'
+
+
+class ConnectionRetryTest(unittest.TestCase):
+    """kubectl_retry.py holds the rules (test_kubectl_retry.py); here, that every call of the script goes through it."""
+
+    def created(self, errors):
+        with tempfile.TemporaryDirectory() as tmp:
+            created = pathlib.Path(tmp) / "job.json"
+            code, out, calls = run("Running", done_reads=1, FAKE_CREATED=str(created), FAKE_ERRORS=json.dumps(errors))
+            return code, out, calls, created.read_text() if created.exists() else None
+
+    def test_a_timeout_or_a_refusal_at_any_step_does_not_end_the_run(self):
+        for step in ("get cronjob", "get deployment", "create configmap", "apply --server-side", "create job", "create -f -",
+                     "get pods -l job-name", "cp regression-mod-t1-pod:/work/results", "sha256sum", "delete job"):
+            with self.subTest(step=step):
+                code, out, calls, _ = self.created({step: [TIMEOUT, TIMEOUT]})
+                self.assertEqual(code, 0, out)
+                self.assertEqual(sum(step in c for c in calls.splitlines()), 3)
+                self.assertIn("SHA256_MATCH 1 file(s)", out)
+                self.assertIn("i/o timeout", out)
+
+    def test_the_job_is_created_from_the_same_input_after_a_timeout(self):
+        code, out, _, job = self.created({"create -f -": [TIMEOUT]})
+        self.assertEqual(code, 0, out)
+        self.assertIn("titan-regression-specs-regression-mod-t1", job)
+
+    def test_a_job_the_server_made_before_the_connection_broke_counts_as_created(self):
+        code, out, calls, _ = self.created({"create -f -": [CUT, EXISTS]})
+        self.assertEqual(code, 0, out)
+        self.assertEqual(calls.count("create -f -"), 2)
+
+    def test_a_job_that_was_there_before_ends_the_run(self):
+        for errors in ([EXISTS], [TIMEOUT, EXISTS]):
+            with self.subTest(errors=errors):
+                code, out, calls, _ = self.created({"create -f -": errors})
+                self.assertEqual(code, 2, out)
+                self.assertNotIn("get pods -l job-name", calls)
+
+    def test_another_error_is_not_tried_again(self):
+        code, out, calls, _ = self.created({"create -f -": ["Error from server (Forbidden): jobs.batch is forbidden"]})
+        self.assertEqual(code, 2, out)
+        self.assertEqual(calls.count("create -f -"), 1)
+
+    def test_the_note_of_a_retry_stays_out_of_the_runner_log(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            keep = pathlib.Path(tmp) / "runner.log"
+            code, out, _ = run("Running", FAKE_ERRORS=json.dumps({"logs regression-mod-t1-pod": [TIMEOUT]}), keep_runner_log=keep)
+            self.assertEqual(code, 0, out)
+            self.assertIn("i/o timeout", out)
+            self.assertEqual(keep.read_text(), "1 passed\nREGRESSION_EXIT=0\n")
+
+
+class BinaryCopyTest(unittest.TestCase):
+    WAIT = "2:BINARY_WAIT"
+    GOOD = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"  # sha256 of "hello"
+
+    def copy(self, sums):
+        return run("Running", done_reads=4, binary="hello", FAKE_LOGS=self.WAIT, FAKE_BINARY_SUMS=",".join(sums))
+
+    def test_a_copy_that_differs_is_made_again_before_the_spec_may_use_it(self):
+        for sums in ([self.GOOD], ["bad", self.GOOD], ["bad", "bad", self.GOOD]):
+            with self.subTest(sums=sums):
+                code, out, calls = self.copy(sums)
+                self.assertEqual(code, 0, out)
+                self.assertEqual(calls.count(":/work/bin/openvicloud"), len(sums))
+                self.assertEqual(calls.count("touch /work/bin/openvicloud.ready"), 1)
+                self.assertNotIn("BINARY_SHA_MISMATCH", out)
+
+    def test_three_copies_that_differ_keep_the_job(self):
+        code, out, calls = self.copy(["bad"])
+        self.assertEqual(code, 1, out)
+        self.assertEqual(calls.count(":/work/bin/openvicloud"), 3)
+        self.assertIn("BINARY_SHA_MISMATCH", out)
+        self.assertNotIn("openvicloud.ready", calls)
+        self.assertNotIn("delete job", calls)
 
 
 class Phase4KeysTest(unittest.TestCase):

@@ -5,10 +5,10 @@ import { bodyOf, call, expectError, expectStatus, get, log, newKey, pollUntil, s
 import { cleanUp } from './clean-up'
 import { RUN, activityIds, activitySince, envOf, existenceShape as ruleShape, listNetworks, networkUsable, runNetwork, waitNetwork } from './fixtures'
 
-// Cases FW-01..05 and FW-07..13 of plan.md: FW-07 reads the Incus host, FW-08 (host) is in phase4/; rules of a
-// deleted network are NETL-02. FW-10 and FW-11 need a second network, which beta-user may not hold: they raise
-// maxNetworks (FW-11 also sets maxFirewallRulesPerNetwork to 0), give the quota back right after the case and again
-// in afterAll, and delete the network they made.
+// Cases FW-01..05, FW-09..13 and FW-15 of plan.md: FW-07 reads the Incus host, FW-08 (host) is in phase4/; rules of a
+// deleted network are NETL-02. FW-10, FW-11 and FW-15 need a second network, which
+// beta-user may not hold: they raise maxNetworks (FW-11 also sets maxFirewallRulesPerNetwork to 0), give the quota back
+// right after the case and again in afterAll, and delete the network they made.
 
 // OpenViCloud/titan-control-plane:Titan.Domain/Aggregates/Tenant/ValueObjects/TenantQuota.cs DefaultMaxFirewallRulesPerNetwork — no API reads the cap
 const MAX_RULES_PER_NETWORK = 20
@@ -34,7 +34,7 @@ test.describe.serial('firewall', () => {
   let tenantId = ''
   // The caps this module may change, as they were before it.
   let original: { maxVms: number, maxNetworks: number, maxFirewallRulesPerNetwork: number } | null = null
-  // Second networks of FW-10 and FW-11, deleted in the case's finally and again in afterAll.
+  // Second networks of FW-10, FW-11 and FW-15, deleted in the case's finally and again in afterAll.
   const extra: string[] = []
   // The feed before FW-01 asked for rule 0: every run names rule 0 by the same CIDR, so ACT-02 counts only the rows that
   // appeared since (activitySince of fixtures.ts).
@@ -351,6 +351,41 @@ test.describe.serial('firewall', () => {
       expectError(reply, 422, 'FIREWALL_QUOTA_EXCEEDED')
       await restoreQuota()
       await waitNetwork('FW-11 network created', b, networkUsable)
+    } finally {
+      await cleanUp([
+        ['quota', restoreQuota],
+        ['second networks', deleteExtraNetworks],
+      ])
+    }
+  })
+
+  // titan-ops features/network/design.md#firewall-default-policy (a network with Deny in and Allow out holds one ACL line of Titan's
+  // own, source `@internal`, which GET …/firewall-rules does not return: it is no rule of the customer) ·
+  // OpenViCloud/titan-incus-worker:resource/network/create.go (InternalIngress) ·
+  // OpenViCloud/titan-control-plane:Titan.Application/Queries/Networking/FirewallRule/Contracts/FirewallRuleQueryResult.cs
+  // (FirewallRuleQueryResult). The line itself is read on the Incus host (plan.md FW-07).
+  test("FW-15 a new network with Deny in and Allow out lists only the rules the customer made, never Titan's @internal line", async () => {
+    test.setTimeout(20 * 60_000)
+    try {
+      await setQuota({ maxVms: original!.maxVms, maxNetworks: await maxNetworksWithRoom() })
+      const id = await createSecondNetwork('netfwi', '10.84.0.0/24')
+      const network = await waitNetwork('FW-15 network usable', id, networkUsable)
+      // Only this pair of policies gets the @internal line; with another, an empty list would prove nothing.
+      expect([network.defaultIngressPolicy, network.defaultEgressPolicy]).toEqual(['Deny', 'Allow'])
+      const rows = async () => await get('tenant', rulePath(id)) as any[]
+      expect(await rows(), 'no rule was made yet, so none is listed').toEqual([])
+
+      const sent = { direction: 'Ingress', protocol: 'TCP', startPort: 22, endPort: 22, cidr: '10.93.0.0/24' }
+      const reply = await call('tenant', 'POST', rulePath(id), sent, newKey())
+      expectStatus(reply, 201)
+      const ruleId = bodyOf(reply).ruleId as string
+      await pollUntil('FW-15 rule', async () => (await rows()).find((r) => r.id === ruleId) ?? { status: 'Gone' },
+        (r) => r.status === 'enabled', ruleShape)
+      const listed = await rows()
+      log(`FW-15 rows: ${JSON.stringify(listed)}`)
+      expect(listed.map((r) => r.id), 'the one rule made here').toEqual([ruleId])
+      expect(listed[0]).toMatchObject(sent)
+      expect(JSON.stringify(listed), 'no field names the internal source').not.toContain('@internal')
     } finally {
       await cleanUp([
         ['quota', restoreQuota],
