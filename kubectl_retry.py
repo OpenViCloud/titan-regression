@@ -6,8 +6,8 @@ an answer of the API server (`Error from server …`), a wait that ran out, a ce
 printed is returned at once.
 
   the request never left (dial, TLS handshake, no connection yet)   any call is sent again
-  the request may have arrived (read timeout, connection cut)       only a call that is safe to repeat: a read, a copy,
-                                                                    an apply, patch, scale or delete, and a create, whose
+  the request may have arrived (read timeout, connection cut)       only a call that is safe to repeat: a read, a wait, a
+                                                                    copy, an apply, patch, scale or delete, and a create, whose
                                                                     AlreadyExists on the next try then counts as created
                                                                     (never exec, never rollout restart)
 
@@ -15,8 +15,8 @@ printed is returned at once.
 At most TRIES tries, waiting 5, 10 and 20 s (KUBECTL_RETRY_SECONDS sets the first wait).
 
 Usage:  python3 kubectl_retry.py [--note-fd <n>] <kubectl argument>...
-The exit code, stdout and stderr are those of the last try; `-f -` reads stdin once and sends it on every try. A line for
-each new try goes to file descriptor <n> (default 2).
+The exit code, stdout and stderr are those of the last try, save the exit code of such a create (0). `-f -` reads stdin
+once and sends it on every try. A line for each new try goes to file descriptor <n> (default 2).
 """
 import os
 import re
@@ -34,6 +34,8 @@ NEVER_SENT = re.compile(r"\bdial tcp\b|TLS handshake timeout|while waiting for c
                         r"|^The connection to the server \S+ was refused")
 MAYBE_SENT = re.compile(r"i/o timeout|Client\.Timeout exceeded|context deadline exceeded|\bEOF\b|connection reset by peer"
                         r"|client connection lost")
+# kubectl's last word on an exec whose program ran and failed: whatever stands above it is the program's.
+PROGRAM_RAN = re.compile(r"^command terminated with exit code \d+", re.M)
 VALUE_FLAGS = ("-n", "--namespace", "--kubeconfig", "--context")
 REPEATABLE = ("get", "logs", "config", "cp", "apply", "patch", "scale", "delete", "create")
 TIMEOUT_FLAG = re.compile(r"^--timeout=(\d+)([smh])$")
@@ -58,7 +60,7 @@ def words_of(args):
 def connection_error(stderr):
     """"never-sent", "maybe-sent" or None (not a failed connection to the API server)."""
     lines = OWN_LINE.findall(stderr)
-    if not lines:
+    if not lines or PROGRAM_RAN.search(stderr):
         return None
     last = lines[-1]
     if NEVER_SENT.search(last):
@@ -89,6 +91,7 @@ def run(argv, call=subprocess.run, sleep=time.sleep, clock=time.monotonic, say=N
     words = words_of(argv[1:])
     verb = words[0] if words else ""
     waits = verb == "wait" or words[:2] == ["rollout", "status"]
+    repeatable = verb in REPEATABLE or waits
     started = clock()
     may_exist = False
     attempt_argv = argv
@@ -103,7 +106,7 @@ def run(argv, call=subprocess.run, sleep=time.sleep, clock=time.monotonic, say=N
             result.returncode = 0
             return result
         kind = connection_error(stderr)
-        if kind is None or (kind == "maybe-sent" and verb not in REPEATABLE) or attempt == TRIES:
+        if kind is None or (kind == "maybe-sent" and not repeatable) or attempt == TRIES:
             return result
         may_exist = may_exist or kind == "maybe-sent"
         wait = first_wait * 2 ** (attempt - 1)

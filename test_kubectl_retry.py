@@ -33,6 +33,7 @@ NOT_CONNECTION = (
     # A program in the pod, through exec.
     "curl: (7) Failed to connect to localhost port 80: Connection refused\ncommand terminated with exit code 7\n",
     "psql: error: connection to server at \"localhost\" failed: Connection refused\ncommand terminated with exit code 2\n",
+    "error: dial tcp 192.0.2.5:5432: connect: connection refused\ncommand terminated with exit code 1\n",
     "",
 )
 
@@ -76,6 +77,8 @@ class WhichErrorTest(unittest.TestCase):
 
     def test_a_request_that_may_have_arrived_is_sent_again_only_when_repeating_it_is_safe(self):
         for args, tries in ((READ, 2), (("cp", "a", "pod:/b"), 2), (("logs", "pod"), 2), (CREATE, 2),
+                            (("wait", "--for=delete", "pod", "-l", "app=x", "--timeout=5m"), 2),
+                            (("rollout", "status", "deployment/x", "--timeout=5m"), 2),
                             (("create", "job", "j", "--from=cronjob/c", "--dry-run=client"), 2),
                             (EXEC, 1), (("rollout", "restart", "deployment/x"), 1)):
             for error in MAYBE_SENT:
