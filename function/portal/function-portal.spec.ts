@@ -17,6 +17,8 @@ const NAME = `rg-fn-${RUN}-ui`
 const SECRET = `RG_${RUN.toUpperCase()}_UI`
 const MARKER = `m-${RUN}`
 const DEPLOYED_WITHIN_MS = 15 * 60_000
+// `phase4.py fn-url` runs beside the job, so an answer comes within seconds of the hold.
+const URL_HOLD_MS = 10 * 60_000
 
 // titan-ops features/ovc-function/design.md#function-url: status, headers and body are the handler's.
 const HANDLER = `import os
@@ -31,7 +33,7 @@ def handler(event, context):
 `
 
 type Fn = { id: string, name: string, status: string, url: string | null, runningVersionId: string | null }
-type Version = { id: string, number: number }
+type Version = { id: string, number: number, memoryMiB: number, timeoutSeconds: number }
 type Size = { memoryMiB: number, cpuMillicores: number, pricePerHour: number }
 type Answer = { status: number, headers: Record<string, string>, body: string }
 type SentPart = { name: string, text: string | null }
@@ -137,7 +139,7 @@ async function callUrl(step: string, url: string, path: string): Promise<Answer>
     return { status: res.status, headers: Object.fromEntries(res.headers), body: await res.text() }
   }
   const file = `${RESULTS}/${step}.json`
-  if (!await hold(step, { url, path, file })) {
+  if (!await hold(step, { url, path, file }, URL_HOLD_MS)) {
     throw new Error(`HOLD ${step} was skipped: the function URL was not called`)
   }
   return JSON.parse(fs.readFileSync(file, 'utf8')) as Answer
@@ -175,7 +177,7 @@ async function dialogScreenshots(dialog: Locator, path: string): Promise<void> {
 }
 
 test.describe.serial('function: the portal', () => {
-  test.describe.configure({ timeout: 40 * 60_000 })
+  test.describe.configure({ timeout: 2 * DEPLOYED_WITHIN_MS + URL_HOLD_MS + 5 * 60_000 })
 
   test.beforeAll(async ({ browser }) => {
     startLog('function-portal')
@@ -264,16 +266,17 @@ test.describe.serial('function: the portal', () => {
     log(`UI-51 sizes ${JSON.stringify(sizes)}`)
     expect(sizes).toHaveLength(4)
     const { id } = await fnOf()
+    const version = (await get('tenant', `/v1/tenant/functions/${id}/versions`) as Version[]).find((v) => v.number === 1)!
     const words = {
       en: {
         locale: 'en-US', create: 'Create function', memory: 'Memory', per: '/hour', free: 'a function with no instance costs nothing',
         min: 'Minimum instances', max: 'Maximum instances', total: 'The minimums of all your functions together are at most 10.',
-        tab: 'Versions', line: 'instances min 0 · max 10',
+        tab: 'Versions', line: `${version.memoryMiB} MiB · ${version.timeoutSeconds} s timeout · instances min 0 · max 10`,
       },
       vi: {
         locale: 'vi-VN', create: 'Tạo function', memory: 'Bộ nhớ', per: '/giờ', free: 'function không có instance nào thì không tốn gì',
         min: 'Số instance tối thiểu', max: 'Số instance tối đa', total: 'Số instance tối thiểu của tất cả function của bạn cộng lại không quá 10',
-        tab: 'Phiên bản', line: 'instance tối thiểu 0 · tối đa 10',
+        tab: 'Phiên bản', line: `${version.memoryMiB} MiB · timeout ${version.timeoutSeconds} giây · instance tối thiểu 0 · tối đa 10`,
       },
     }
     for (const lang of ['en', 'vi'] as const) {
@@ -421,6 +424,9 @@ test.describe.serial('function: the portal', () => {
       const { need, room } = await fits(variable, ['DB_PASSWORD'])
       log(`FUNC-32 ${width}px variable text=${need}px room=${room}px`)
       expect(need, `the variable's name at ${width}px`).toBeLessThanOrEqual(room)
+      const picked = await fits(dialog.getByLabel('Version of secret 1', { exact: true }), ['Version 12', 'Phiên bản 12'])
+      log(`FUNC-32 ${width}px version text=${picked.need}px room=${picked.room}px`)
+      expect(picked.need, `a two-digit version at ${width}px`).toBeLessThanOrEqual(picked.room)
       await variable.scrollIntoViewIfNeeded()
       await dialog.screenshot({ path: `${RESULTS}/FUNC-32-form-${width}.png` })
     }
