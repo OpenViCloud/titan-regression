@@ -21,8 +21,10 @@ fi
 
 modules=("$@")
 if [ "${#modules[@]}" -eq 0 ]; then
-  for spec in "$here"/*/*.spec.ts; do
-    modules+=("$(basename "$(dirname "$spec")")")
+  # a nested module (cli/edge) is one folder deeper; run-module.sh loads it without its parent's files
+  for spec in "$here"/*/*.spec.ts "$here"/*/*/*.spec.ts; do
+    dir="$(dirname "$spec")"
+    modules+=("${dir#"$here"/}")
   done
   mapfile -t modules < <(printf '%s\n' "${modules[@]}" | sort -u)
 fi

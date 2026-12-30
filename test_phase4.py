@@ -76,6 +76,12 @@ FAKE_KUBECTL = textwrap.dedent('''\
             print("sh: 1: openssl: not found", file=sys.stderr)
             sys.exit(127)
         print(os.environ["FAKE_OPENSSL"])
+    elif args[:2] == ["get", "svc"]:
+        print(os.environ.get("FAKE_CLUSTER_IP", ""), end="")
+    elif args[:1] == ["exec"] and any("cat > " in a for a in args):
+        if os.environ.get("FAKE_WRITE_EXIT"):
+            sys.exit(int(os.environ["FAKE_WRITE_EXIT"]))
+        (state / pathlib.Path(args[-1]).name).write_text(sys.stdin.read())
     elif args[:1] == ["exec"] and any("grep" in a for a in args):
         count = sum(os.environ["FAKE_POD_PASSWORD"] in line for line in sys.stdin.read().splitlines())
         print(count)
@@ -602,6 +608,65 @@ class Cli10Test(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("L_CLI10=FAIL exit=255 alive=False", out)
         self.assertTrue((state / "pod" / "go-cli10").exists())
+
+
+class FnUrlTest(unittest.TestCase):
+    FAKE_CURL = textwrap.dedent('''\
+        #!/usr/bin/env python3
+        import os, pathlib, sys
+        with open(pathlib.Path(os.environ["FAKE_STATE"]) / "calls", "a") as calls:
+            calls.write("curl " + " ".join(sys.argv[1:]) + "\\n")
+        sys.stdout.buffer.write(os.environ.get("FAKE_CURL_OUT", "").encode())
+        sys.exit(int(os.environ.get("FAKE_CURL_EXIT", "0")))
+    ''')
+    ANSWER = "HTTP/1.1 201 Created\r\nX-A: b\r\n\r\npath=/hello"
+
+    @staticmethod
+    def facts(step, path):
+        return {"url": "http://fnabc.fn.localhost", "path": path, "file": f"/work/results/{step}.json"}
+
+    def run_fn_url(self, **env):
+        tools = pathlib.Path(tempfile.mkdtemp())
+        (tools / "curl").write_text(self.FAKE_CURL)
+        (tools / "curl").chmod(0o755)
+        first, second = hold_line("fn30", self.facts("fn30", "/hello")), hold_line("fn31", self.facts("fn31", "/again"))
+        after_go = "2026-12-30T10:06:00.000Z GO fn30\n" + second
+        return run("fn-url", "--kubeconfig", "kc", "--job", "regression-portal-d1", "--function-kubeconfig", "fkc", "--log",
+                   "{tmp}/fn-url.log",
+                   **{"FAKE_EXTRA_PATH": str(tools), "FAKE_CLUSTER_IP": "10.43.0.9", "FAKE_CURL_OUT": self.ANSWER, "FAKE_LOG_0": first,
+                      "FAKE_LOG_AFTER_TOUCH_1": first + "\n" + after_go,
+                      "FAKE_LOG_AFTER_TOUCH_2": first + "\n" + after_go + "\n2026-12-30T10:09:00.000Z GO fn31", **env})
+
+    def test_both_holds_get_the_answer_of_the_url_through_kourier_then_go(self):
+        code, out, calls, state = self.run_fn_url()
+        self.assertEqual(code, 0, out)
+        self.assertIn("FN_URL=CALLED", out)
+        self.assertIn("kubectl --kubeconfig fkc get svc kourier -n kourier-system", calls)
+        self.assertIn("-H Host: fnabc.fn.localhost http://10.43.0.9/hello", calls)
+        self.assertIn("-H Host: fnabc.fn.localhost http://10.43.0.9/again", calls)
+        self.assertEqual(json.loads((state / "fn30.json").read_text()),
+                         {"status": 201, "headers": {"x-a": "b"}, "body": "path=/hello"})
+        self.assertEqual(sorted(p.name for p in (state / "pod").iterdir()), ["go-fn30", "go-fn31"])
+
+    def test_a_call_with_no_answer_still_goes_with_status_0_so_the_spec_fails_it(self):
+        code, out, _, state = self.run_fn_url(FAKE_CURL_OUT="", FAKE_CURL_EXIT="28")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(json.loads((state / "fn30.json").read_text())["status"], 0)
+
+    def test_no_cluster_ip_or_a_file_not_written_is_not_covered_and_skips(self):
+        for env in ({"FAKE_CLUSTER_IP": ""}, {"FAKE_WRITE_EXIT": "1"}):
+            code, out, _, state = self.run_fn_url(FAKE_LOG_AFTER_TOUCH_1="2026-12-30T10:06:00.000Z SKIP fn30", **env)
+            self.assertEqual(code, 4, out)
+            self.assertIn("FN_URL=NOT_COVERED", out)
+            self.assertTrue((state / "pod" / "skip-fn30").exists())
+
+    def test_a_runner_that_ended_before_the_second_hold_ends_the_command(self):
+        code, out, _, _ = self.run_fn_url(FAKE_LOG_AFTER_TOUCH_1="2026-12-30T10:06:00.000Z GO fn30\nRESULTS_READY")
+        self.assertEqual(code, 2, out)
+        self.assertIn("no HOLD fn31 pending", out)
+
+    def test_an_informational_block_before_the_answer_is_dropped(self):
+        self.assertEqual(phase4.http_answer("HTTP/1.1 100 Continue\r\n\r\n" + self.ANSWER)["status"], 201)
 
 
 class Bak20Test(unittest.TestCase):
