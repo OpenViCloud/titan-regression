@@ -40,7 +40,7 @@ test.describe.serial('admin-metrics', () => {
 
   // titan-ops architecture/operator-metrics.md#metrics-tier · titan-ops architecture/operator-metrics.md#operator-alerts ·
   // OpenViCloud/titan-local-cluster:base/monitoring/scrape.yml (job_name) · OpenViCloud/titan-local-cluster:base/monitoring/vmalert-values.yaml (group titan)
-  test('ADM-17 every scrape target is up and covers the five jobs; group titan has exactly its seven rules and none is firing', async () => {
+  test('ADM-17 every scrape target is up and covers the five jobs; group titan has exactly its seven rules and none is firing but what SEC-08 leaves on dev', async () => {
     const targets = (await getJson(`${VICTORIA_METRICS}/api/v1/targets`)).data.activeTargets as Array<{ labels: Record<string, string>, health: string, scrapeUrl: string, lastError?: string }>
     for (const t of targets) {
       log(`ADM-17 target ${t.labels.job} ${t.health} ${t.scrapeUrl}${t.lastError ? ` (${t.lastError})` : ''}`)
