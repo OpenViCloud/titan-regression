@@ -450,7 +450,7 @@ test.describe('hostile-input', () => {
       }
     }
     for (const path of ['/v1/tenants', '/v1/admin/vms', '/v1/admin/networks', '/v1/admin/audit-log', '/v1/admin/clusters', '/v1/admin/topups',
-      '/v1/admin/invoices', '/v1/admin/backups']) {
+      '/v1/admin/invoices', '/v1/admin/backups', '/v1/admin/stored-text-findings']) {
       findings.check(`a customer GET ${path}`, await sendAs('tenant', 'GET', path), [403])
     }
     findings.check('a customer POST /v1/admin/topups/grant',
