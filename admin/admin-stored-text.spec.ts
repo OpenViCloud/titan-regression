@@ -57,7 +57,8 @@ test.describe.serial('admin-stored-text', () => {
   // titan-ops architecture/background-jobs.md#stored-text-scan ·
   // OpenViCloud/titan-control-plane:Titan.Application/Queries/Admin/StoredText/ListStoredTextFindingsQueryHandler.cs (MaxLimit = 200) ·
   // OpenViCloud/titan-control-plane:Titan.Application/Abstractions/IStoredTextFindingStore.cs (StoredTextFindingRow) ·
-  // OpenViCloud/titan-admin-console:portal/src/admin/pages/AdminStoredTextPage.tsx · portal/src/i18n/en.ts, vi.ts (adminStoredText)
+  // OpenViCloud/titan-admin-console:portal/src/admin/pages/AdminStoredTextPage.tsx (AdminStoredTextPage) ·
+  // OpenViCloud/titan-admin-console:portal/src/i18n/en.ts (adminStoredText) · OpenViCloud/titan-admin-console:portal/src/i18n/vi.ts (adminStoredText)
   test('ADM-21 the page lists the findings of the API with the rule and never the value, in both languages; Cancel accepts nothing', async () => {
     const open = await get('admin', ROUTE) as Findings
     const accepted = await get('admin', `${ROUTE}?accepted=true`) as Findings
@@ -123,6 +124,8 @@ test.describe.serial('admin-stored-text', () => {
   // titan-ops architecture/tenancy-and-admin.md#admin-audit ·
   // OpenViCloud/titan-control-plane:Titan.Application/Commands/Admin/StoredText/AcceptStoredTextFindingCommandHandler.cs (HandleAsync)
   test('ADM-22 marking a finding harmless on the page moves it to the other list and writes one audit row, and a repeat writes none', async () => {
+    // A run of the whole module would use up the finding that SEC-10 waits for.
+    test.skip(!(process.env.REGRESSION_GREP ?? '').includes('ADM-22'), 'N/A: runs only by name, within SEC-10')
     let finding: Finding | undefined
     for (const candidate of (await get('admin', ROUTE) as Findings).findings) {
       if (await isOfSec08(candidate)) {

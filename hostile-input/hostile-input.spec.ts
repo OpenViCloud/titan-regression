@@ -531,7 +531,7 @@ test.describe('hostile-input', () => {
       }
       const encoded = encodeURIComponent(payload)
       for (const query of ['/v1/admin/vms?tenantId=', '/v1/admin/networks?tenantId=', '/v1/admin/topups?source=', '/v1/admin/invoices?status=',
-        '/v1/admin/audit-log?limit=']) {
+        '/v1/admin/audit-log?limit=', '/v1/admin/stored-text-findings?accepted=']) {
         findings.checkRefused(`GET ${query}${label}`, await sendAs('admin', 'GET', query + encoded), payload)
       }
       // A price the validator accepts, for a tier that does not exist; what refuses them is read from the sentence.

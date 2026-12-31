@@ -142,6 +142,8 @@ test.describe.serial('contract', () => {
   // OpenViCloud/titan-control-plane:Titan.Infrastructure/Endpoints/Admin/ListAdminClustersEndpoint.cs,
   // OpenViCloud/titan-control-plane:Titan.Infrastructure/Endpoints/Admin/GetProviderClientCertificateEndpoint.cs,
   // OpenViCloud/titan-control-plane:Titan.Infrastructure/Endpoints/Admin/TestAdminClusterEndpoint.cs,
+  // OpenViCloud/titan-control-plane:Titan.Infrastructure/Endpoints/Admin/ListStoredTextFindingsEndpoint.cs,
+  // OpenViCloud/titan-control-plane:Titan.Infrastructure/Endpoints/Admin/AcceptStoredTextFindingAdminEndpoint.cs,
   // OpenViCloud/titan-control-plane:Titan.Infrastructure/Endpoints/Catalog/ListAdminFunctionRuntimesEndpoint.cs,
   // OpenViCloud/titan-control-plane:Titan.Infrastructure/Endpoints/Catalog/SyncFunctionRuntimesEndpoint.cs (Configure: Roles("platform-admin"))
   // · OpenViCloud/titan-control-plane:Titan.Infrastructure/Endpoints/Catalog/UpdateVmOfferingPriceEndpoint.cs (Configure: Roles("platform-admin");
