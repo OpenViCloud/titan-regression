@@ -142,6 +142,8 @@ test.describe.serial('contract', () => {
   // OpenViCloud/titan-control-plane:Titan.Infrastructure/Endpoints/Admin/ListAdminClustersEndpoint.cs,
   // OpenViCloud/titan-control-plane:Titan.Infrastructure/Endpoints/Admin/GetProviderClientCertificateEndpoint.cs,
   // OpenViCloud/titan-control-plane:Titan.Infrastructure/Endpoints/Admin/TestAdminClusterEndpoint.cs,
+  // OpenViCloud/titan-control-plane:Titan.Infrastructure/Endpoints/Admin/ListStoredTextFindingsEndpoint.cs,
+  // OpenViCloud/titan-control-plane:Titan.Infrastructure/Endpoints/Admin/AcceptStoredTextFindingAdminEndpoint.cs,
   // OpenViCloud/titan-control-plane:Titan.Infrastructure/Endpoints/Catalog/ListAdminFunctionRuntimesEndpoint.cs,
   // OpenViCloud/titan-control-plane:Titan.Infrastructure/Endpoints/Catalog/SyncFunctionRuntimesEndpoint.cs (Configure: Roles("platform-admin"))
   // · OpenViCloud/titan-control-plane:Titan.Infrastructure/Endpoints/Catalog/UpdateVmOfferingPriceEndpoint.cs (Configure: Roles("platform-admin");
@@ -160,6 +162,8 @@ test.describe.serial('contract', () => {
       { method: 'GET', path: '/v1/admin/function-runtimes' },
       { method: 'POST', path: '/v1/admin/function-runtimes/sync' },
       { method: 'PATCH', path: '/v1/admin/vm-offerings/s/price', body: { pricePerHour: 0 } },
+      { method: 'GET', path: '/v1/admin/stored-text-findings' },
+      { method: 'POST', path: '/v1/admin/stored-text-findings/00000000-0000-4000-8000-000000000001/accept' },
       { method: 'GET', path: '/v1/admin/clusters' },
       { method: 'GET', path: '/v1/admin/clusters/client-certificate' },
       { method: 'POST', path: '/v1/admin/clusters/test', body: { endpoint: 'https://rg.invalid:8443', serverFingerprint: '0'.repeat(64) } },

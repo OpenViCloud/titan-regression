@@ -450,7 +450,7 @@ test.describe('hostile-input', () => {
       }
     }
     for (const path of ['/v1/tenants', '/v1/admin/vms', '/v1/admin/networks', '/v1/admin/audit-log', '/v1/admin/clusters', '/v1/admin/topups',
-      '/v1/admin/invoices', '/v1/admin/backups']) {
+      '/v1/admin/invoices', '/v1/admin/backups', '/v1/admin/stored-text-findings']) {
       findings.check(`a customer GET ${path}`, await sendAs('tenant', 'GET', path), [403])
     }
     findings.check('a customer POST /v1/admin/topups/grant',
@@ -531,7 +531,7 @@ test.describe('hostile-input', () => {
       }
       const encoded = encodeURIComponent(payload)
       for (const query of ['/v1/admin/vms?tenantId=', '/v1/admin/networks?tenantId=', '/v1/admin/topups?source=', '/v1/admin/invoices?status=',
-        '/v1/admin/audit-log?limit=']) {
+        '/v1/admin/audit-log?limit=', '/v1/admin/stored-text-findings?accepted=']) {
         findings.checkRefused(`GET ${query}${label}`, await sendAs('admin', 'GET', query + encoded), payload)
       }
       // A price the validator accepts, for a tier that does not exist; what refuses them is read from the sentence.
