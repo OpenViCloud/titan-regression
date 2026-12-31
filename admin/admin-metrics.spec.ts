@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test'
 import { ADMIN, closeSessions, pageOf, useBrowser } from './auth'
-import { log, RESULTS, startLog } from './api'
+import { API, log, RESULTS, startLog } from './api'
 
 // Cases ADM-17, ADM-18 of plan.md: the operator metrics tier as the runner sees it inside the cluster (no token: the
 // services are cluster-internal), and the admin portal's link to it. ADM-17 reads two cluster-internal services, so it
@@ -12,7 +12,9 @@ const VMALERT = 'http://vmalert.monitoring.svc:8880'
 // where the cluster runs Traefik, so it is neither required nor refused.
 const REQUIRED_JOBS = ['node', 'kube-state-metrics', 'postgres', 'control-plane', 'incus']
 // OpenViCloud/titan-local-cluster:base/monitoring/vmalert-values.yaml (group titan)
-const TITAN_RULES = ['NodeMemoryHigh', 'NodeDiskFull', 'PodRestarting', 'ControlPlane5xx', 'PostgresDown']
+const TITAN_RULES = ['NodeMemoryHigh', 'NodeDiskFull', 'PodRestarting', 'ControlPlane5xx', 'PostgresDown', 'StoredTextFinding', 'StoredTextScanStale']
+// Where SEC-08 (hostile-input, dev only) leaves its hostile userData: the deleted VM's row and its finished create command.
+const LEFT_BY_SEC_08 = ['vms.user_data', 'provider_commands.payload']
 
 async function getJson(url: string): Promise<any> {
   const reply = await fetch(url)
@@ -38,7 +40,7 @@ test.describe.serial('admin-metrics', () => {
 
   // titan-ops architecture/operator-metrics.md#metrics-tier · titan-ops architecture/operator-metrics.md#operator-alerts ·
   // OpenViCloud/titan-local-cluster:base/monitoring/scrape.yml (job_name) · OpenViCloud/titan-local-cluster:base/monitoring/vmalert-values.yaml (group titan)
-  test('ADM-17 every scrape target is up and covers the five jobs; group titan has exactly its five rules and none is firing', async () => {
+  test('ADM-17 every scrape target is up and covers the five jobs; group titan has exactly its seven rules and none is firing but what SEC-08 leaves on dev', async () => {
     const targets = (await getJson(`${VICTORIA_METRICS}/api/v1/targets`)).data.activeTargets as Array<{ labels: Record<string, string>, health: string, scrapeUrl: string, lastError?: string }>
     for (const t of targets) {
       log(`ADM-17 target ${t.labels.job} ${t.health} ${t.scrapeUrl}${t.lastError ? ` (${t.lastError})` : ''}`)
@@ -50,12 +52,20 @@ test.describe.serial('admin-metrics', () => {
       expect(jobs.has(job), `a target of job ${job}`).toBe(true)
     }
 
-    const groups = (await getJson(`${VMALERT}/api/v1/rules`)).data.groups as Array<{ name: string, rules: Array<{ name: string, state: string }> }>
+    const groups = (await getJson(`${VMALERT}/api/v1/rules`)).data.groups as Array<{ name: string, rules: Array<{ name: string, state: string, alerts?: Array<{ state: string, labels: Record<string, string> }> }> }>
     const titan = groups.filter((g) => g.name === 'titan')
     expect(titan.length, 'one group titan').toBe(1)
     log(`ADM-17 group titan: ${titan[0].rules.map((r) => `${r.name}=${r.state}`).join(', ')}`)
     expect(titan[0].rules.map((r) => r.name).sort()).toEqual([...TITAN_RULES].sort())
-    expect(titan[0].rules.filter((r) => r.state === 'firing').map((r) => r.name)).toEqual([])
+    const isDev = new URL(API).hostname.endsWith('.localhost')
+    const firing = titan[0].rules.flatMap((r) => (r.alerts ?? []).filter((a) => a.state === 'firing')
+      .map((a) => ({ rule: r.name, place: `${a.labels.table}.${a.labels.column}`, labels: JSON.stringify(a.labels) })))
+    firing.forEach((a) => log(`ADM-17 firing ${a.rule} ${a.labels}`))
+    const expected = (a: { rule: string, place: string }) => isDev && a.rule === 'StoredTextFinding' && LEFT_BY_SEC_08.includes(a.place)
+    expect(firing.filter((a) => !expected(a)).map((a) => `${a.rule} ${a.labels}`)).toEqual([])
+    // A firing rule whose alerts the reply does not carry must not pass as quiet.
+    const named = new Set(firing.map((a) => a.rule))
+    expect(titan[0].rules.filter((r) => r.state === 'firing' && !named.has(r.name)).map((r) => r.name)).toEqual([])
   })
 
   // titan-ops architecture/operator-metrics.md#vmui-access ·
