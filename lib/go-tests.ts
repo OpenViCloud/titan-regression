@@ -1,6 +1,7 @@
 // The outcome of a `go test -test.v` run, read from its output, for a spec that reports each Go test as a case.
 export type GoMark = 'PASS' | 'FAIL' | 'SKIP'
-export interface GoRun { code: number, marks: Record<string, GoMark> }
+// setupError: what stopped the run before its tests, when something did.
+export interface GoRun { code: number, marks: Record<string, GoMark>, setupError?: string }
 
 // Only a top-level test's line starts at column 0; a subtest's is indented.
 export function goMarks(output: string): Record<string, GoMark> {
@@ -14,9 +15,12 @@ export function goMarks(output: string): Record<string, GoMark> {
   return marks
 }
 
-// What makes the whole run red, whatever the cases say: a failed test that no case names, or an exit code no failed test
-// explains (a panic, the run's own timeout). '' when neither.
+// What makes the whole run red, whatever the cases say: a setup that failed, a failed test that no case names, or an exit
+// code no failed test explains (the run's own timeout, a killed process). '' when none of them.
 export function redOutsideCases(run: GoRun, cases: string[]): string {
+  if (run.setupError !== undefined) {
+    return `the run did not start: ${run.setupError}`
+  }
   const failed = Object.keys(run.marks).filter((name) => run.marks[name] === 'FAIL')
   const unnamed = failed.filter((name) => !cases.includes(name))
   if (unnamed.length > 0) {

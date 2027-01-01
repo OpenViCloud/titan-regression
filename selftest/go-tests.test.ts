@@ -28,3 +28,7 @@ test('a red test that no case names, or a red exit with no failed test, is the w
   assert.equal(redOutsideCases({ code: 2, marks: { TestAccCatalog: 'PASS' } }, ['TestAccCatalog']), 'exit 2 with no failed test')
   assert.equal(redOutsideCases({ code: 0, marks: { TestAccCatalog: 'PASS' } }, ['TestAccCatalog']), '')
 })
+
+test('a setup that failed is the whole run\'s', () => {
+  assert.equal(redOutsideCases({ code: -1, marks: {}, setupError: 'no binary' }, ['TestAccCatalog']), 'the run did not start: no binary')
+})

@@ -36,6 +36,23 @@ test.beforeAll(async ({ browser }) => {
   }
   startLog('terraform-provider')
   useBrowser(browser)
+  fs.mkdirSync(WORK, { recursive: true })
+  let outcome: GoRun
+  try {
+    await prepare()
+    outcome = await runAcceptance()
+  } catch (error) {
+    // Kept for the cases instead of thrown: after a beforeAll that throws, Playwright marks only the first case red and
+    // leaves the others "did not run", which reads like N/A.
+    const setupError = String(error).split(secret).join('<token>')
+    log(`setup failed: ${setupError}`)
+    outcome = { code: -1, marks: {}, setupError }
+  }
+  fs.writeFileSync(OUTCOME, JSON.stringify(outcome))
+})
+
+// The token of the run and the binary the agent copies.
+async function prepare(): Promise<void> {
   // The tests create networks of their own: an rg-* network (a run network or a module's, which network-lifecycle and
   // cleanup should have removed) or a tfacc-* one (a red run's) can leave no room under beta-user's network cap, and the
   // run then fails as NETWORK_QUOTA_EXCEEDED far from its cause. Stop before the token is made: run cleanup first.
@@ -55,9 +72,7 @@ test.beforeAll(async ({ browser }) => {
     await new Promise((resolve) => setTimeout(resolve, 5000))
   }
   expect(fs.existsSync(`${BINARY}.ready`), 'the agent copied the acceptance test binary').toBe(true)
-  const outcome = await runAcceptance()
-  fs.writeFileSync(OUTCOME, JSON.stringify(outcome))
-})
+}
 
 test.afterAll(async () => {
   test.setTimeout(5 * 60_000)
@@ -76,7 +91,6 @@ test.afterAll(async () => {
 // One run of the binary for every case below, in beforeAll: the tests share the tenant's network cap, so they run one
 // after the other in one process.
 async function runAcceptance(): Promise<GoRun> {
-  fs.mkdirSync(WORK, { recursive: true })
   // The cluster of the env (envOf: the first one with a listed template), as every other module uses.
   const { clusterId } = await envOf()
   const result = await new Promise<{ code: number, out: string }>((resolve) => {
@@ -123,7 +137,7 @@ function expectPassed(id: keyof typeof GO_TESTS): void {
   const goTest = GO_TESTS[id]
   expect(redOutsideCases(run, Object.values(GO_TESTS)), 'a red run that no case explains turns every case red: read tfacc.txt').toBe('')
   test.skip(run.marks[goTest] === 'SKIP', `N/A: ${goTest} skipped itself, its reason is in tfacc.txt`)
-  expect(run.marks[goTest], `${goTest} in tfacc.txt (undefined: it never ended)`).toBe('PASS')
+  expect(run.marks[goTest], `${goTest} in tfacc.txt (undefined: it has no result line)`).toBe('PASS')
 }
 
 test('TFP-01 the catalog data sources list what the API lists', () => { expectPassed('TFP-01') })

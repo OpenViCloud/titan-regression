@@ -51,6 +51,7 @@ Repo này không có hệ thống nào để chạy: spec chạy bằng runner `
 │   ├── portal-config.ts  # topUpEnabledOf(PORTAL): đọc <portal>/config.json một lần; đọc không được ⇒ ném (case đỏ, không N/A)
 │   ├── meter.ts     #   meterTickMs(METER_INTERVAL_MINUTES): một tick meter của env (trống ⇒ 10 phút, mặc định của control plane); sai hình ⇒ ném
 │   ├── billing-rows.ts  # billingRowsDiff(expected, shown): hàng Billing so với perVm hay perFunction như multiset (tên, số tiền); không import: selftest chạy được
+│   ├── go-tests.ts  #   goMarks(output): kết quả từng test của một lần `go test -test.v`; redOutsideCases(run, cases): khi nào cả lượt đỏ; không import
 │   ├── json-diff.ts #   jsonDifferences(cli, api, skip): JSON của lệnh CLI so với route (CLI-43), mảng như multiset, `[*]` trong skip; không import
 │   ├── host-hold.ts #   hold(step, facts): log HOLD, chờ go-<step>/skip-<step> của Phase 4
 │   ├── incus-names.ts  # incusName(prefix, id), projectOf(tenantId), phase4Key('V'|'U') đọc PHASE4_KEY_* (không import: selftest chạy được)

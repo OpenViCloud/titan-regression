@@ -62,10 +62,11 @@ step runs the commands phase4_steps.py lists for that HOLD (README §Phase 4), e
 go-<step>; with --no-go it exits 0 and the agent answers; a host write that failed, or a
 control packet that did not arrive (FW-08), stops it with exit 1 and no answer.
 cln02 has no HOLD. cli10 answers HOLD cli10 of cli/edge: the session of CLI-10 from this machine, the token only in
-OPENVICLOUD_TOKEN. It first waits until the HPA `control-plane`, where there is one, is at its minimum; a session that ends
-with ssh's 255 within a minute after that HPA scaled down is measured again, three sessions at most. Last line L_CLI10=PASS
-(exit 0, go) | FAIL <what> (exit 1, go) | CUT_BY_SCALE_DOWN <what> (exit 1, go: the last session too was cut that way) |
-NOT_COVERED <why> (exit 4, skip-cli10: the token or the key could not be copied out of the pod).
+OPENVICLOUD_TOKEN. It first waits, --settle-minutes at most, until the HPA `control-plane`, where there is one, is at
+its minimum; a session that ends with ssh's 255 within a minute after that HPA scaled down is measured again, three
+sessions at most. Last line L_CLI10=PASS (exit 0, go) | FAIL <what> (exit 1, go) | CUT_BY_SCALE_DOWN <what> (exit 1,
+go: the last session too was cut that way) | NOT_COVERED <why> (exit 4, skip-cli10: the token or the key could not be
+copied out of the pod).
 
 fn-url answers HOLD fn30, then HOLD fn31, of function/portal (FUNC-30, FUNC-31, titan-ops
 features/ovc-function/design.md#function-url): the runner pod has no route to a dev function URL, so this machine calls
@@ -810,7 +811,8 @@ def cmd_bak30(args):
 # A control plane pod that stops cuts its SSH sessions within its grace period (45 s, OpenViCloud/titan-local-cluster:
 # base/control-plane/deployment.yaml), so a cut belongs to a scale-down at most this long before it.
 CUT_AFTER_SCALE_DOWN = 60
-# The spec waits 45 minutes for the answer: no session starts that could end after this many seconds.
+# The spec waits 45 minutes from its HOLD for the answer. No further session starts that could end after this many
+# seconds, counted from when this command reads the HOLD: start it before the HOLD.
 CLI10_BUDGET = 42 * 60
 CLI10_SESSIONS = 3
 
@@ -821,8 +823,9 @@ def control_plane_hpa(kube):
 
 
 def wait_for_minimum(kube, log, seconds):
-    """Returns once the control plane HPA is at its minimum: above it, a scale-down can cut the session (known-state
-    CONSOLE-SESSION-HPA-SCALE-DOWN of titan-ops). After <seconds> it says so in the log and returns all the same.
+    """Returns once the control plane HPA is at its minimum: above it, a scale-down can cut the session
+    (titan-ops architecture/platform-infra.md#debt-and-accepted-risks). After <seconds> it says so in the log and returns
+    all the same.
     The HPA's namespace, or None without an HPA."""
     deadline = time.monotonic() + seconds
     shown = None
