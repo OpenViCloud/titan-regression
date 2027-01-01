@@ -29,6 +29,8 @@ _spec.loader.exec_module(phase4)
 # `.status.active` of FAKE_CRONJOB_ACTIVE (unset: none); `get pods -l <the titan-db primary>` is titan-db-1.
 # kubectl `exec … openssl` prints FAKE_OPENSSL (unset ⇒ exit 127, no openssl); `exec -i … grep` counts the stdin lines
 # holding FAKE_POD_PASSWORD, the pod's password file, which no argument carries.
+# `get hpa` prints one HPA `control-plane` (min 2) with the next [current, desired] of FAKE_HPA (unset: no HPA); `get events`
+# the next list of FAKE_EVENTS, [HPA name, time (NOW: this second), message] each.
 # FAKE_ERRORS {text: [stderr, …]}: a kubectl call holding the text fails with the next stderr while there is one.
 FAKE_KUBECTL = textwrap.dedent('''\
     #!/usr/bin/env python3
@@ -84,6 +86,22 @@ FAKE_KUBECTL = textwrap.dedent('''\
             print("sh: 1: openssl: not found", file=sys.stderr)
             sys.exit(127)
         print(os.environ["FAKE_OPENSSL"])
+    elif args[:2] == ["get", "hpa"]:
+        counter = state / "hpa-reads"
+        n = int(counter.read_text()) if counter.exists() else 0
+        counter.write_text(str(n + 1))
+        sizes = json.loads(os.environ.get("FAKE_HPA", "[]"))
+        print(json.dumps({"items": [] if not sizes else [{"metadata": {"name": "control-plane", "namespace": "titan-x"},
+            "spec": {"minReplicas": 2}, "status": dict(zip(("currentReplicas", "desiredReplicas"), sizes[min(n, len(sizes) - 1)]))}]}))
+    elif args[:2] == ["get", "events"]:
+        import datetime
+        stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        counter = state / "event-reads"
+        n = int(counter.read_text()) if counter.exists() else 0
+        counter.write_text(str(n + 1))
+        reads = json.loads(os.environ.get("FAKE_EVENTS", "[[]]"))
+        print(json.dumps({"items": [{"involvedObject": {"kind": "HorizontalPodAutoscaler", "name": e[0]}, "reason": "SuccessfulRescale",
+            "message": e[2], "lastTimestamp": e[1].replace("NOW", stamp)} for e in reads[min(n, len(reads) - 1)]]}))
     elif args[:2] == ["get", "svc"]:
         print(os.environ.get("FAKE_CLUSTER_IP", ""), end="")
     elif args[:1] == ["exec"] and any("cat > " in a for a in args):
@@ -600,6 +618,10 @@ class Cli10Test(unittest.TestCase):
         with open(state / "calls", "a") as calls:
             calls.write("cli " + " ".join(sys.argv[1:]) + " token-set=" + str(bool(os.environ.get("OPENVICLOUD_TOKEN"))) + "\\n")
         (state / "cli-env").write_text(os.environ.get("OPENVICLOUD_API_URL", "") + " " + os.environ.get("XDG_CONFIG_HOME", ""))
+        runs = len([l for l in (state / "calls").read_text().splitlines() if l.startswith("cli ")])
+        if runs > int(os.environ.get("FAKE_CLI_CUTS", "1000")):
+            print("alive")
+            sys.exit(0)
         print(os.environ.get("FAKE_CLI_OUT", "alive"))
         sys.exit(int(os.environ.get("FAKE_CLI_EXIT", "0")))
     ''')
@@ -612,8 +634,8 @@ class Cli10Test(unittest.TestCase):
         (tmp / "openvicloud").chmod(0o755)
         return str(tmp / "openvicloud")
 
-    def run_cli10(self, **env):
-        return run("cli10", "--kubeconfig", "kc", "--job", "regression-edge-p1", "--cli", self.cli(), "--api",
+    def run_cli10(self, *args, **env):
+        return run("cli10", *args, "--kubeconfig", "kc", "--job", "regression-edge-p1", "--cli", self.cli(), "--api",
                    "https://api.x", "--log", "{tmp}/cli10.log", "--seconds", "0",
                    **{"FAKE_LOG_0": hold_line("cli10", self.FACTS), "FAKE_LOG_AFTER_TOUCH": "2026-11-19T10:06:00.000Z GO cli10",
                       "FAKE_CP_token": "sekret-token-123", "FAKE_CP_key": "-----BEGIN OPENSSH PRIVATE KEY-----", **env})
@@ -643,6 +665,50 @@ class Cli10Test(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("L_CLI10=FAIL exit=255 alive=False", out)
         self.assertTrue((state / "pod" / "go-cli10").exists())
+
+    CUT = {"FAKE_CLI_EXIT": "255", "FAKE_CLI_OUT": "Connection to rg-vmedge-1 closed by remote host."}
+    DOWN, UP = "New size: 2; reason: All metrics below target", \
+        "New size: 3; reason: cpu resource utilization (percentage of request) above target"
+
+    def test_the_session_waits_until_the_control_plane_is_back_at_its_minimum(self):
+        code, out, calls, state = self.run_cli10(FAKE_HPA=json.dumps([[4, 4], [4, 3], [3, 2], [2, 2]]))
+        self.assertEqual(code, 0, out)
+        before = calls[:calls.index("cli vm ssh")]
+        self.assertEqual(before.count("get hpa"), 4, calls)
+        self.assertIn("control-plane pods 4, wanted 4, minimum 2", (state.parent / "cli10.log").read_text())
+
+    def test_an_hpa_that_never_settles_does_not_stop_the_measure(self):
+        code, out, calls, state = self.run_cli10("--settle-minutes", "0", FAKE_HPA="[[4, 4]]")
+        self.assertEqual(code, 0, out)
+        self.assertIn("still above its minimum", (state.parent / "cli10.log").read_text())
+
+    def test_a_session_cut_by_a_scale_down_is_measured_again(self):
+        code, out, calls, state = self.run_cli10(**self.CUT, FAKE_CLI_CUTS="1", FAKE_HPA="[[2, 2]]",
+                                                 FAKE_EVENTS=json.dumps([[["control-plane", "NOW", self.DOWN]]]))
+        self.assertEqual(code, 0, out)
+        self.assertEqual(calls.count("cli vm ssh"), 2, calls)
+        self.assertIn("L_CLI10=PASS", out)
+        self.assertIn("cut by a scale-down of the control plane", (state.parent / "cli10.log").read_text())
+        self.assertEqual(calls.count("touch /work/results/go-cli10"), 1, calls)
+
+    def test_a_session_cut_by_a_scale_down_each_time_says_so_and_is_no_pass(self):
+        code, out, calls, _ = self.run_cli10(**self.CUT, FAKE_HPA="[[2, 2]]",
+                                             FAKE_EVENTS=json.dumps([[["control-plane", "NOW", self.DOWN]]]))
+        self.assertEqual(code, 1, out)
+        self.assertEqual(calls.count("cli vm ssh"), 3, calls)
+        self.assertIn("L_CLI10=CUT_BY_SCALE_DOWN exit=255 alive=False", out)
+
+    def test_a_cut_with_no_scale_down_at_that_moment_is_a_plain_fail_and_not_repeated(self):
+        for events in ([], [["control-plane", "2026-12-31T14:09:01Z", self.DOWN]], [["control-plane", "NOW", self.UP]],
+                       [["cloud-console", "NOW", self.DOWN]]):
+            code, out, calls, _ = self.run_cli10(**self.CUT, FAKE_HPA="[[2, 2]]", FAKE_EVENTS=json.dumps([events]))
+            self.assertEqual(code, 1, out)
+            self.assertEqual(calls.count("cli vm ssh"), 1, events)
+            self.assertIn("L_CLI10=FAIL exit=255 alive=False", out)
+
+    def test_an_environment_without_an_hpa_measures_at_once(self):
+        code, out, calls, _ = self.run_cli10(**self.CUT)
+        self.assertEqual((code, calls.count("get hpa"), calls.count("get events")), (1, 1, 0), calls)
 
 
 class FnUrlTest(unittest.TestCase):

@@ -22,6 +22,7 @@ evidence as `[HH:MM:SSZ]` / `$ <command>` / output / `exit=<n>`.
                               --state <file> [--keys <dir>] [--guest-known-hosts <file>] [--api <url>]
                               [--env release|dev] [--project <t-…>] [--no-go]
     python3 phase4.py cli10 --kubeconfig <kc> --job <job> --cli <openvicloud> --api <url> --log <file> [--seconds 330]
+                              [--settle-minutes 12]
     python3 phase4.py bak20 --kubeconfig <kc> --job <job> --log <file> [--every 3] [--leased-minutes 30] [--watch-minutes 45]
     python3 phase4.py bak22 --kubeconfig <kc> --job <job> --log <file> [--every 5] [--gate-minutes 8] [--backup-minutes 15]
                               [--settle-minutes 6] [--config-minutes 4] [--read-minutes 12] [--job-minutes 2] [--hold-minutes 40]
@@ -61,8 +62,10 @@ step runs the commands phase4_steps.py lists for that HOLD (README §Phase 4), e
 go-<step>; with --no-go it exits 0 and the agent answers; a host write that failed, or a
 control packet that did not arrive (FW-08), stops it with exit 1 and no answer.
 cln02 has no HOLD. cli10 answers HOLD cli10 of cli/edge: the session of CLI-10 from this machine, the token only in
-OPENVICLOUD_TOKEN; last line L_CLI10=PASS (exit 0, go) | FAIL <what> (exit 1, go) | NOT_COVERED <why> (exit 4,
-skip-cli10: the token or the key could not be copied out of the pod).
+OPENVICLOUD_TOKEN. It first waits until the HPA `control-plane`, where there is one, is at its minimum; a session that ends
+with ssh's 255 within a minute after that HPA scaled down is measured again, three sessions at most. Last line L_CLI10=PASS
+(exit 0, go) | FAIL <what> (exit 1, go) | CUT_BY_SCALE_DOWN <what> (exit 1, go: the last session too was cut that way) |
+NOT_COVERED <why> (exit 4, skip-cli10: the token or the key could not be copied out of the pod).
 
 fn-url answers HOLD fn30, then HOLD fn31, of function/portal (FUNC-30, FUNC-31, titan-ops
 features/ovc-function/design.md#function-url): the runner pod has no route to a dev function URL, so this machine calls
@@ -804,12 +807,69 @@ def cmd_bak30(args):
     return 0
 
 
+# A control plane pod that stops cuts its SSH sessions within its grace period (45 s, OpenViCloud/titan-local-cluster:
+# base/control-plane/deployment.yaml), so a cut belongs to a scale-down at most this long before it.
+CUT_AFTER_SCALE_DOWN = 60
+# The spec waits 45 minutes for the answer: no session starts that could end after this many seconds.
+CLI10_BUDGET = 42 * 60
+CLI10_SESSIONS = 3
+
+
+def control_plane_hpa(kube):
+    """The HPA `control-plane` of the environment; None where there is none (dev)."""
+    return next((i for i in kube.json("get", "hpa", "-A")["items"] if i["metadata"]["name"] == "control-plane"), None)
+
+
+def wait_for_minimum(kube, log, seconds):
+    """Returns once the control plane HPA is at its minimum: above it, a scale-down can cut the session (known-state
+    CONSOLE-SESSION-HPA-SCALE-DOWN of titan-ops). After <seconds> it says so in the log and returns all the same.
+    The HPA's namespace, or None without an HPA."""
+    deadline = time.monotonic() + seconds
+    shown = None
+    while True:
+        hpa = control_plane_hpa(kube)
+        if hpa is None:
+            log.entry("kubectl get hpa -A", "no HPA control-plane: nothing to wait for", 0)
+            return None
+        minimum = hpa["spec"].get("minReplicas", 1)
+        status = hpa.get("status", {})
+        current, wanted = status.get("currentReplicas", 0), status.get("desiredReplicas", 0)
+        settled = current <= minimum and wanted <= minimum
+        late = not settled and time.monotonic() >= deadline
+        state = f"control-plane pods {current}, wanted {wanted}, minimum {minimum}"
+        if state != shown or late:
+            log.entry("kubectl get hpa -A", state + (": still above its minimum, the session starts all the same" if late else ""), 0)
+            shown = state
+        if settled or late:
+            return hpa["metadata"]["namespace"]
+        time.sleep(POLL)
+
+
+def scale_down_before(kube, namespace, cut):
+    """The HPA event that took control plane pods away at most CUT_AFTER_SCALE_DOWN seconds before cut, or None. The HPA
+    gives that reason only when it scales down."""
+    listed = kube.json("get", "events", "-n", namespace, "--field-selector", "reason=SuccessfulRescale")["items"]
+    for event in listed:
+        if event["involvedObject"]["name"] != "control-plane" or "All metrics below target" not in event["message"]:
+            continue
+        stamp = event.get("lastTimestamp")
+        if not stamp:
+            continue
+        at = datetime.datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
+        # 5 s for the clocks of this machine and the cluster.
+        if -5 <= (cut - at).total_seconds() <= CUT_AFTER_SCALE_DOWN:
+            return f"{stamp} {event['message']}"
+    return None
+
+
 def cmd_cli10(args):
-    """CLI-10 at HOLD cli10 of cli/edge: a `vm ssh` session from this machine, the token never in argv or a log."""
+    """CLI-10 at HOLD cli10 of cli/edge: a `vm ssh` session from this machine, the token never in argv or a log. It starts
+    once the control plane is at its fewest pods; a session a scale-down cut is measured again."""
     kube = Kube(args.kubeconfig, args.job)
     facts = wait_for(kube, "cli10", args.timeout_minutes)
     if facts is None:
         return 2
+    answer_by = time.monotonic() + CLI10_BUDGET
     log = Log(args.log, f"phase4.py cli10 · job {args.job} · {args.api}")
     work = tempfile.mkdtemp(prefix="cli10-")
     try:
@@ -837,23 +897,37 @@ def cmd_cli10(args):
         argv = [args.cli, "vm", "ssh", facts["vmName"], "--", "-i", files["key"], "-o", "IdentitiesOnly=yes", "-o",
                 "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new", "-o",
                 f"UserKnownHostsFile={os.path.join(work, 'known_hosts')}", remote]
-        started = time.monotonic()
-        try:
-            run = subprocess.run(argv, env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL,
-                                 timeout=args.seconds + 90)
-            code, output = run.returncode, run.stdout + run.stderr
-        except subprocess.TimeoutExpired:
-            code, output = 124, f"no end in {args.seconds + 90} s"
-        seconds = time.monotonic() - started
         shown = " ".join(argv[:-1]) + f" '{remote}'"
-        log.entry(f"OPENVICLOUD_TOKEN=<the token file> OPENVICLOUD_API_URL={args.api} XDG_CONFIG_HOME=<empty> {shown}",
-                  output.replace(token, "<token>") + f"seconds={seconds:.0f}", code)
+        longest = args.seconds + 90
+        for session in range(1, CLI10_SESSIONS + 1):
+            spare = answer_by - time.monotonic() - longest
+            hpa_ns = wait_for_minimum(kube, log, max(0, min(args.settle_minutes * 60, spare)))
+            started = time.monotonic()
+            try:
+                run = subprocess.run(argv, env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                                     timeout=longest)
+                code, output = run.returncode, run.stdout + run.stderr
+            except subprocess.TimeoutExpired:
+                code, output = 124, f"no end in {longest} s"
+            seconds, ended = time.monotonic() - started, now()
+            log.entry(f"OPENVICLOUD_TOKEN=<the token file> OPENVICLOUD_API_URL={args.api} XDG_CONFIG_HOME=<empty> {shown}",
+                      output.replace(token, "<token>") + f"seconds={seconds:.0f}", code)
+            passed = code == 0 and "alive" in output and seconds >= args.seconds
+            # 255 is ssh's own exit code: the connection broke, whatever the remote command did.
+            scale_down = scale_down_before(kube, hpa_ns, ended) if hpa_ns is not None and code == 255 else None
+            if scale_down is None:
+                break
+            log.entry(f"kubectl get events -n {hpa_ns} --field-selector reason=SuccessfulRescale",
+                      f"session {session} cut by a scale-down of the control plane: {scale_down}", 0)
+            if time.monotonic() + longest > answer_by:
+                break
     finally:
         shutil.rmtree(work, ignore_errors=True)
-    if code == 0 and "alive" in output and seconds >= args.seconds:
+    if passed:
         verdict = "L_CLI10=PASS"
     else:
-        verdict = f"L_CLI10=FAIL exit={code} alive={'alive' in output} seconds={seconds:.0f}"
+        what = "FAIL" if scale_down is None else "CUT_BY_SCALE_DOWN"
+        verdict = f"L_CLI10={what} exit={code} alive={'alive' in output} seconds={seconds:.0f}"
     answered = answer(kube, "cli10", "go", log)
     with open(args.log, "a", encoding="utf-8") as fh:
         fh.write(verdict + "\n")
@@ -1763,6 +1837,7 @@ def main(argv=None):
     p.add_argument("--api", required=True)
     p.add_argument("--log", required=True)
     p.add_argument("--seconds", type=int, default=330, help="the session's silence (CLI-10: 330)")
+    p.add_argument("--settle-minutes", type=float, default=12, help="the longest wait for the control plane HPA to be at its minimum")
     p.add_argument("--timeout-minutes", type=float, default=80)
     p.set_defaults(func=cmd_cli10)
     p = sub.add_parser("fn-url")

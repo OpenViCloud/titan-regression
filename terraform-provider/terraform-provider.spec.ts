@@ -6,24 +6,34 @@ import { API, RESULTS, bodyOf, call, expectStatus, log, newKey, startLog } from 
 import { RUN, envOf, listNetworks } from './fixtures'
 import { cleanUp } from './clean-up'
 import { newSecret } from './token'
+import { goMarks, redOutsideCases, type GoRun } from './go-tests'
 
-// Cases TFP-01..03, 05..07, 09, 10 of plan.md: the acceptance tests of OpenViCloud/terraform-provider-openvicloud, run
-// inside the cluster so the API token never leaves the pod. The token is made here with beta-user's JWT, handed to the
-// tests by environment only, and deleted in afterAll. The binary is `go test -c` of the provider commit the release
-// measures, built for the node's architecture; the agent copies it through the runner's BINARY_WAIT path
-// (/work/bin/openvicloud, the name run-module.sh writes). terraform-plugin-testing finds no terraform in PATH and
-// installs one with hc-install. Runs after cleanup: the tests create networks and beta-user's cap may leave no room.
-// Resources a red run leaves are named tfacc-*, and its function secrets TFACC_*: a red run is followed at once by
-// one more cleanup job, which sweeps them.
+// Cases TFP-01..03, 05..07, 09, 10, 13 of plan.md, each read from the line of its own Go test: the acceptance tests of
+// OpenViCloud/terraform-provider-openvicloud, run inside the cluster so the API token never leaves the pod. The token is
+// made here with beta-user's JWT, handed to the tests by environment only, and deleted in afterAll. The binary is
+// `go test -c` of the provider commit the release measures, built for the node's architecture; the agent copies it
+// through the runner's BINARY_WAIT path (/work/bin/openvicloud, the name run-module.sh writes). terraform-plugin-testing
+// finds no terraform in PATH and installs one with hc-install. Runs after cleanup: the tests create networks and
+// beta-user's cap may leave no room. Resources a red run leaves are named tfacc-*, and its function secrets TFACC_*: a
+// red run is followed at once by one more cleanup job, which sweeps them.
 // TFP-04 and TFP-08 are by hand.
 const BINARY = '/work/bin/openvicloud'
+const WORK = '/work/tfacc'
+// Playwright starts a new worker after a red case and runs beforeAll again there: this file says the run is done, and
+// carries its outcome to the cases left.
+const OUTCOME = `${WORK}/outcome.json`
 // Without a version, terraform-plugin-testing asks checkpoint-api.hashicorp.com for the latest one at run time.
 const TERRAFORM_VERSION = '1.17.3'
 const secret = newSecret()
 let tokenId = ''
 
 test.beforeAll(async ({ browser }) => {
-  test.setTimeout(20 * 60_000)
+  test.setTimeout(70 * 60_000)
+  if (fs.existsSync(OUTCOME)) {
+    // A log of its own: the first worker's would be overwritten.
+    startLog('terraform-provider-after-red')
+    return
+  }
   startLog('terraform-provider')
   useBrowser(browser)
   // The tests create networks of their own: an rg-* network (a run network or a module's, which network-lifecycle and
@@ -45,6 +55,8 @@ test.beforeAll(async ({ browser }) => {
     await new Promise((resolve) => setTimeout(resolve, 5000))
   }
   expect(fs.existsSync(`${BINARY}.ready`), 'the agent copied the acceptance test binary').toBe(true)
+  const outcome = await runAcceptance()
+  fs.writeFileSync(OUTCOME, JSON.stringify(outcome))
 })
 
 test.afterAll(async () => {
@@ -61,16 +73,17 @@ test.afterAll(async () => {
   await cleanUp(steps)
 })
 
-test('TFP-01..03, TFP-05..07, TFP-09..10 the provider acceptance tests pass against the env, with a token made in the pod', async () => {
-  test.setTimeout(50 * 60_000)
-  fs.mkdirSync('/work/tfacc', { recursive: true })
+// One run of the binary for every case below, in beforeAll: the tests share the tenant's network cap, so they run one
+// after the other in one process.
+async function runAcceptance(): Promise<GoRun> {
+  fs.mkdirSync(WORK, { recursive: true })
   // The cluster of the env (envOf: the first one with a listed template), as every other module uses.
   const { clusterId } = await envOf()
   const result = await new Promise<{ code: number, out: string }>((resolve) => {
     const child = spawn(BINARY, ['-test.run', 'TestAcc', '-test.timeout', '45m', '-test.v', '-test.count', '1'], {
-      cwd: '/work/tfacc',
+      cwd: WORK,
       env: {
-        PATH: process.env.PATH, HOME: '/work', TMPDIR: '/work/tfacc',
+        PATH: process.env.PATH, HOME: '/work', TMPDIR: WORK,
         TF_ACC: '1', TF_ACC_TERRAFORM_VERSION: TERRAFORM_VERSION,
         OPENVICLOUD_API_URL: API, OPENVICLOUD_TOKEN: secret, OPENVICLOUD_TEST_CLUSTER: clusterId,
       },
@@ -89,5 +102,36 @@ test('TFP-01..03, TFP-05..07, TFP-09..10 the provider acceptance tests pass agai
     }
   }
   log(`TFP exit=${result.code}`)
-  expect(result.code).toBe(0)
-})
+  return { code: result.code, marks: goMarks(result.out) }
+}
+
+// The Go test of each case below.
+const GO_TESTS = {
+  'TFP-01': 'TestAccCatalog_ListsWhatTheApiLists',
+  'TFP-02': 'TestAccNetworkAndRules_CreateImportRenameDestroy',
+  'TFP-03': 'TestAccFirewallRule_PortsAreCheckedAtPlan',
+  'TFP-05': 'TestAccVmWithKeyAndVolume_CreateImportRenameDestroy',
+  'TFP-06': 'TestAccImportedVmAndKey_AreUpdatedInPlace_NotReplaced',
+  'TFP-07': 'TestAccVmAndKey_BadValuesAreCheckedAtPlan',
+  'TFP-09': 'TestAccLoadBalancer_CreateImportUpdateInPlaceDestroy',
+  'TFP-10': 'TestAccLoadBalancer_ListenerTwice_IsCheckedAtPlan',
+  'TFP-13': 'TestAccFunctionAndSecret_CreateUpdateInPlaceImportDestroy',
+}
+
+function expectPassed(id: keyof typeof GO_TESTS): void {
+  const run = JSON.parse(fs.readFileSync(OUTCOME, 'utf8')) as GoRun
+  const goTest = GO_TESTS[id]
+  expect(redOutsideCases(run, Object.values(GO_TESTS)), 'a red run that no case explains turns every case red: read tfacc.txt').toBe('')
+  test.skip(run.marks[goTest] === 'SKIP', `N/A: ${goTest} skipped itself, its reason is in tfacc.txt`)
+  expect(run.marks[goTest], `${goTest} in tfacc.txt (undefined: it never ended)`).toBe('PASS')
+}
+
+test('TFP-01 the catalog data sources list what the API lists', () => { expectPassed('TFP-01') })
+test('TFP-02 a network and its rules: create, import, rename, destroy', () => { expectPassed('TFP-02') })
+test('TFP-03 the ports of a rule are checked at plan', () => { expectPassed('TFP-03') })
+test('TFP-05 a VM with its key and volume: create, import, rename, destroy', () => { expectPassed('TFP-05') })
+test('TFP-06 an imported VM and key are updated in place', () => { expectPassed('TFP-06') })
+test('TFP-07 bad values of a VM and a key are refused at plan', () => { expectPassed('TFP-07') })
+test('TFP-09 a load balancer: create, import, update in place, destroy', () => { expectPassed('TFP-09') })
+test('TFP-10 a listener declared twice is refused at plan', () => { expectPassed('TFP-10') })
+test('TFP-13 a function and its secret: create, update in place, import, destroy', () => { expectPassed('TFP-13') })

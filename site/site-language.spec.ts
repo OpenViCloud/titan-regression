@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test'
-import { API, PORTAL, RESULTS, SITE, log, newSiteContext, traceCountry } from './site-env'
+import { API, PORTAL, RESULTS, SITE, followTo, log, newSiteContext, traceCountry } from './site-env'
 
 // Cases SITE-01 and SITE-02 of plan.md: the country branch of the language choice, which only a client Cloudflare
 // places in Vietnam can take. Each case: a new context (no ovc-lang), not signed in, the trace read in that browser
@@ -34,8 +34,7 @@ test('SITE-01 from Vietnam the landing and the docs open in Vietnamese, a chosen
     await page.screenshot({ path: `${RESULTS}/SITE-01-vi-docs.png` })
 
     await page.goto(`${SITE}/vi/`)
-    await page.locator('header a.lang-switch[data-lang-switch="en"]').click()
-    await expect.poll(() => pathOf(page), { timeout: 15_000 }).toBe('/')
+    await followTo(page, page.locator('header a.lang-switch[data-lang-switch="en"]'), '/')
     expect(await storedLanguage(page)).toBe('en')
     await page.reload()
     await page.waitForLoadState('load')

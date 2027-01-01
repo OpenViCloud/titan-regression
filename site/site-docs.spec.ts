@@ -1,6 +1,6 @@
 import { test, expect, type Page } from '@playwright/test'
 import { htmlFunctionCodes, htmlFirstCellCodes, htmlSection, htmlTableRows, markdownFunctionCodes, setDifference } from './site-codes'
-import { API, PORTAL, RESULTS, SITE, SUPPORT_ISSUE, log, newSiteContext, openAs, runOk, scrollWidth } from './site-env'
+import { API, PORTAL, RESULTS, SITE, SUPPORT_ISSUE, followTo, log, newSiteContext, openAs, runOk, scrollWidth } from './site-env'
 
 // Cases SITE-15, SITE-21, SITE-24, SITE-27 and SITE-29 of plan.md: the docs, the API reference and the chat box on
 // them, in a browser on the agent's machine, not signed in. A case opens one new context (SITE-29 the contexts its row
@@ -367,13 +367,11 @@ test('SITE-29 the API reference: header and language links, every operation of t
   try {
     const page = desktop.page
     await openAs(page, '/', 'en')
-    await page.locator('header nav').getByRole('link', { name: 'API', exact: true }).click()
-    await expect.poll(() => new URL(page.url()).pathname).toBe('/api-reference/')
+    await followTo(page, page.locator('header nav').getByRole('link', { name: 'API', exact: true }), '/api-reference/')
     await expect(page.locator('html')).toHaveAttribute('lang', 'en')
     pages.en = await operationsOf(page)
     await page.screenshot({ path: `${RESULTS}/SITE-29-en-1440.png` })
-    await page.locator('header a.lang-switch').click()
-    await expect.poll(() => new URL(page.url()).pathname).toBe('/vi/api-reference/')
+    await followTo(page, page.locator('header a.lang-switch'), '/vi/api-reference/')
     await expect(page.locator('html')).toHaveAttribute('lang', 'vi')
     pages.vi = await operationsOf(page)
     await page.goto(`${SITE}/vi/docs/`)
