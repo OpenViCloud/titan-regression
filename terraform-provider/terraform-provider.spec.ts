@@ -44,7 +44,9 @@ test.beforeAll(async ({ browser }) => {
   } catch (error) {
     // Kept for the cases instead of thrown: after a beforeAll that throws, Playwright marks only the first case red and
     // leaves the others "did not run", which reads like N/A.
-    const setupError = String(error).split(secret).join('<token>')
+    // The cause holds the socket's reason of a failed fetch.
+    const cause = error instanceof Error && error.cause !== undefined ? ` (${String(error.cause)})` : ''
+    const setupError = `${String(error)}${cause}`.split(secret).join('<token>')
     log(`setup failed: ${setupError}`)
     outcome = { code: -1, marks: {}, setupError }
   }
@@ -93,7 +95,7 @@ test.afterAll(async () => {
 async function runAcceptance(): Promise<GoRun> {
   // The cluster of the env (envOf: the first one with a listed template), as every other module uses.
   const { clusterId } = await envOf()
-  const result = await new Promise<{ code: number, out: string }>((resolve) => {
+  const result = await new Promise<{ code: number, out: string }>((resolve, reject) => {
     const child = spawn(BINARY, ['-test.run', 'TestAcc', '-test.timeout', '45m', '-test.v', '-test.count', '1'], {
       cwd: WORK,
       env: {
@@ -107,6 +109,7 @@ async function runAcceptance(): Promise<GoRun> {
     const take = (chunk: Buffer) => { raw += chunk.toString() }
     child.stdout.on('data', take)
     child.stderr.on('data', take)
+    child.on('error', reject)
     child.on('close', (code) => resolve({ code: code === null ? -1 : code, out: raw.split(secret).join('<token>') }))
   })
   fs.writeFileSync(`${RESULTS}/tfacc.txt`, result.out)
@@ -135,7 +138,7 @@ const GO_TESTS = {
 function expectPassed(id: keyof typeof GO_TESTS): void {
   const run = JSON.parse(fs.readFileSync(OUTCOME, 'utf8')) as GoRun
   const goTest = GO_TESTS[id]
-  expect(redOutsideCases(run, Object.values(GO_TESTS)), 'a red run that no case explains turns every case red: read tfacc.txt').toBe('')
+  expect(redOutsideCases(run, Object.values(GO_TESTS)), 'a red run that no case explains turns every case red: read tfacc.txt, or terraform-provider.txt when the run did not start').toBe('')
   test.skip(run.marks[goTest] === 'SKIP', `N/A: ${goTest} skipped itself, its reason is in tfacc.txt`)
   expect(run.marks[goTest], `${goTest} in tfacc.txt (undefined: it has no result line)`).toBe('PASS')
 }
