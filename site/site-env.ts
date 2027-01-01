@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
-import type { BrowserContext, Page } from '@playwright/test'
+import type { BrowserContext, Locator, Page } from '@playwright/test'
 
 // The `site` module runs on the agent's machine (run-site.sh), not in the runner pod: SITE-01 and SITE-02 need a
 // client Cloudflare places in Vietnam. Every address has the release environment's (prd) value by default.
@@ -209,6 +209,12 @@ export async function openAs(page: Page, pathname: string, lang: 'en' | 'vi'): P
   if (at !== new URL(SITE + pathname).pathname) {
     throw new Error(`${pathname} moved to ${at}`)
   }
+}
+
+// Clicks a link of the site and returns once the page at pathname has loaded. A case that waited for the URL alone and then
+// read the page failed once with "Execution context was destroyed, most likely because of a navigation".
+export async function followTo(page: Page, link: Locator, pathname: string): Promise<void> {
+  await Promise.all([page.waitForURL(SITE + pathname, { waitUntil: 'load' }), link.click()])
 }
 
 export function langOfPath(pathname: string): 'en' | 'vi' {
